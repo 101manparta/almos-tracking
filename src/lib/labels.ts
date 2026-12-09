@@ -10,6 +10,7 @@ import type {
 } from '../shared/types.ts';
 
 export const ROLE_LABELS: Record<RoleCode, string> = {
+  SUPERADMIN: 'Super Admin',
   ADMIN: 'Administrator',
   SPOTTING: 'Staf Spotting',
   IRONING: 'Staf Ironing',

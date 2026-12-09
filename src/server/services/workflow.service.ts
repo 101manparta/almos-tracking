@@ -12,13 +12,14 @@ import {
   users,
   workflowHistory,
 } from '../../db/schema.ts';
-import type {
-  Department,
-  GarmentStatus,
-  IssueSeverity,
-  IssueType,
-  OperationalDepartment,
-  RoleCode,
+import {
+  isManagementRole,
+  type Department,
+  type GarmentStatus,
+  type IssueSeverity,
+  type IssueType,
+  type OperationalDepartment,
+  type RoleCode,
 } from '../../shared/types.ts';
 import { AppError } from '../errors/app-error.ts';
 import { writeAuditLog } from './audit.service.ts';
@@ -263,7 +264,7 @@ export async function getGarmentCurrentChecklist(garmentId: string, actorRole: R
     items: items.filter((i) => i.checklistId === c.id),
   }));
 
-  if (actorRole === 'ADMIN') {
+  if (isManagementRole(actorRole)) {
     return enriched;
   }
   return enriched.filter((c) => c.department === actorRole);
@@ -619,7 +620,7 @@ export async function holdGarment(params: {
   }
   const garment = garmentRows[0];
 
-  if (params.actorRole !== 'ADMIN' && params.actorRole !== garment.currentDepartment) {
+  if (!isManagementRole(params.actorRole) && params.actorRole !== garment.currentDepartment) {
     throw new AppError(
       403,
       'FORBIDDEN',
@@ -793,7 +794,7 @@ export async function reportGarmentIssue(params: {
   }
   const garment = garmentRows[0];
 
-  if (params.actorRole !== 'ADMIN' && params.actorRole !== garment.currentDepartment) {
+  if (!isManagementRole(params.actorRole) && params.actorRole !== garment.currentDepartment) {
     throw new AppError(
       403,
       'FORBIDDEN',
@@ -900,7 +901,7 @@ export async function listIssues(params: {
   if (params.status) {
     filters.push(eq(issueReports.resolutionStatus, params.status));
   }
-  if (params.actorRole !== 'ADMIN') {
+  if (!isManagementRole(params.actorRole)) {
     filters.push(eq(issueReports.department, params.actorRole));
   }
 

@@ -373,6 +373,61 @@ export async function cancelOrder(params: {
   return updated;
 }
 
+export async function deleteOrder(params: {
+  actorUserId: string;
+  orderId: string;
+  ipAddress?: string;
+}) {
+  const existing = await db.select().from(orders).where(eq(orders.id, params.orderId)).limit(1);
+  if (!existing.length) {
+    throw new AppError(404, 'ORDER_NOT_FOUND', 'Pesanan tidak ditemukan.');
+  }
+  const order = existing[0];
+  if (order.status === 'ARCHIVED') {
+    throw new AppError(409, 'ORDER_ARCHIVED', 'Pesanan yang sudah diarsipkan tidak dapat dihapus.');
+  }
+
+  const pickup = await db
+    .select({ id: pickupRecords.id })
+    .from(pickupRecords)
+    .where(eq(pickupRecords.orderId, params.orderId))
+    .limit(1);
+  if (pickup.length) {
+    throw new AppError(409, 'ORDER_HAS_PICKUP', 'Pesanan sudah memiliki catatan pengambilan.');
+  }
+
+  const linkedGarments = await db
+    .select({ id: garments.id })
+    .from(garments)
+    .where(eq(garments.orderId, params.orderId))
+    .limit(1);
+  if (linkedGarments.length) {
+    throw new AppError(
+      409,
+      'ORDER_HAS_GARMENTS',
+      'Pesanan masih memiliki data barang. Gunakan Batalkan Pesanan atau hapus barang terlebih dahulu.'
+    );
+  }
+
+  await db.transaction(async (tx) => {
+    await tx.delete(orders).where(eq(orders.id, params.orderId));
+
+    await writeAuditLog(tx, {
+      actorUserId: params.actorUserId,
+      action: 'ORDER_DELETED',
+      entityType: 'ORDER',
+      entityId: params.orderId,
+      metadata: {
+        orderCode: order.orderCode,
+        customerName: order.customerName,
+      },
+      ipAddress: params.ipAddress,
+    });
+  });
+
+  return { deleted: true, id: params.orderId };
+}
+
 export async function listArchiveOrders(params: {
   page: number;
   perPage: number;

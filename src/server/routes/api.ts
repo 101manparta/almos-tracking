@@ -12,7 +12,9 @@ import {
 } from '../middleware/auth.ts';
 import {
   bootstrapFirstAdmin,
+  claimFirstSuperAdmin,
   createStaffUser,
+  deleteStaffUser,
   getSystemAuthStatus,
   getUserById,
   listUsers,
@@ -30,12 +32,14 @@ import {
   listPhotosGallery,
   listWorkflowTemplates,
   registerGarment,
+  softDeleteGarment,
   softDeletePhoto,
   updateGarmentDetails,
 } from '../services/garment.service.ts';
 import {
   cancelOrder,
   createOrder,
+  deleteOrder,
   getOrderById,
   listArchiveOrders,
   listOrders,
@@ -118,35 +122,38 @@ export function createApiV1Router(): Router {
         description: 'Internal operations, workflow state machine, and garment tracking REST API.',
       },
       paths: {
-        '/api/v1/auth/status': { get: { summary: 'Check initial admin bootstrap state' } },
-        '/api/v1/auth/bootstrap-admin': { post: { summary: 'Create first admin account when DB is empty' } },
+        '/api/v1/auth/status': { get: { summary: 'Check initial Super Admin / Admin bootstrap state' } },
+        '/api/v1/auth/bootstrap-admin': { post: { summary: 'Create first Super Admin account when DB is empty' } },
+        '/api/v1/auth/claim-superadmin': { post: { summary: 'One-time claim of first Super Admin by existing Admin' } },
         '/api/v1/auth/login': { post: { summary: 'Password login (HttpOnly cookie + Bearer token)' } },
         '/api/v1/auth/firebase-login': { post: { summary: 'Google Firebase ID token login' } },
         '/api/v1/auth/logout': { post: { summary: 'Revoke session & clear cookie' } },
         '/api/v1/auth/me': { get: { summary: 'Get authenticated user profile and role' } },
-        '/api/v1/users': { get: { summary: 'List users (Admin)' }, post: { summary: 'Create staff/admin user (Admin)' } },
-        '/api/v1/users/{id}': { get: { summary: 'Get user (Admin)' }, patch: { summary: 'Update user role/status (Admin)' } },
-        '/api/v1/orders': { get: { summary: 'List active orders (Admin)' }, post: { summary: 'Create order (Admin)' } },
-        '/api/v1/orders/{id}': { get: { summary: 'Order details' }, patch: { summary: 'Update order (Admin)' } },
-        '/api/v1/orders/{id}/cancel': { post: { summary: 'Cancel order with reason (Admin)' } },
-        '/api/v1/orders/{id}/pickup': { post: { summary: 'Confirm order pickup and archive (Admin)' } },
-        '/api/v1/garments': { get: { summary: 'List garments' }, post: { summary: 'Register garment (Admin)' } },
-        '/api/v1/garments/{id}': { get: { summary: 'Garment details' }, patch: { summary: 'Update descriptive fields (Admin)' } },
+        '/api/v1/users': { get: { summary: 'List users (Super Admin)' }, post: { summary: 'Create user (Super Admin)' } },
+        '/api/v1/users/{id}': { get: { summary: 'Get user (Super Admin)' }, patch: { summary: 'Update user role/status (Super Admin)' }, delete: { summary: 'Delete unused user (Super Admin)' } },
+        '/api/v1/settings': { get: { summary: 'Get system settings (Super Admin)' } },
+        '/api/v1/settings/{key}': { patch: { summary: 'Update system setting (Super Admin)' } },
+        '/api/v1/orders': { get: { summary: 'List active orders (Super Admin / Admin)' }, post: { summary: 'Create order (Super Admin / Admin)' } },
+        '/api/v1/orders/{id}': { get: { summary: 'Order details (Super Admin / Admin)' }, patch: { summary: 'Update order (Super Admin / Admin)' }, delete: { summary: 'Delete empty order (Super Admin)' } },
+        '/api/v1/orders/{id}/cancel': { post: { summary: 'Cancel order with reason (Super Admin)' } },
+        '/api/v1/orders/{id}/pickup': { post: { summary: 'Confirm order pickup and archive (Super Admin / Admin)' } },
+        '/api/v1/garments': { get: { summary: 'List garments' }, post: { summary: 'Register garment (Super Admin / Admin)' } },
+        '/api/v1/garments/{id}': { get: { summary: 'Garment details' }, patch: { summary: 'Update descriptive fields (Super Admin / Admin)' }, delete: { summary: 'Soft-delete garment (Super Admin)' } },
         '/api/v1/garments/{id}/history': { get: { summary: 'Garment workflow timeline & handovers' } },
         '/api/v1/garments/{id}/photos': { post: { summary: 'Upload garment photo' } },
         '/api/v1/photos': { get: { summary: 'Paginated photo gallery' } },
         '/api/v1/photos/{id}/file': { get: { summary: 'Authenticated private photo stream' } },
-        '/api/v1/photos/{id}': { delete: { summary: 'Soft-delete photo with audit log (Admin)' } },
+        '/api/v1/photos/{id}': { delete: { summary: 'Soft-delete photo with audit log (Super Admin)' } },
         '/api/v1/garments/{id}/start': { post: { summary: 'Start assigned department stage' } },
         '/api/v1/garments/{id}/checklist': { get: { summary: 'Get garment checklist' }, post: { summary: 'Save checklist progress' } },
         '/api/v1/garments/{id}/complete': { post: { summary: 'Complete stage & hand over' } },
         '/api/v1/garments/{id}/handover': { post: { summary: 'Idempotent handover to next stage' } },
         '/api/v1/garments/{id}/hold': { post: { summary: 'Place garment on hold' } },
-        '/api/v1/garments/{id}/resume': { post: { summary: 'Resume garment from hold (Admin)' } },
+        '/api/v1/garments/{id}/resume': { post: { summary: 'Resume garment from hold (Super Admin / Admin)' } },
         '/api/v1/garments/{id}/issues': { post: { summary: 'Report garment issue' } },
         '/api/v1/issues': { get: { summary: 'List issue reports' } },
-        '/api/v1/issues/{id}/resolve': { patch: { summary: 'Resolve issue report (Admin)' } },
-        '/api/v1/archive': { get: { summary: 'Search archived orders (Admin)' } },
+        '/api/v1/issues/{id}/resolve': { patch: { summary: 'Resolve issue report (Super Admin / Admin)' } },
+        '/api/v1/archive': { get: { summary: 'Search archived orders (Super Admin / Admin)' } },
         '/api/v1/reports/overview': { get: { summary: 'Admin live operational overview' } },
         '/api/v1/reports/departments': { get: { summary: 'Department queue metrics' } },
         '/api/v1/reports/completed': { get: { summary: 'Operational analytics breakdown' } },
@@ -185,6 +192,36 @@ export function createApiV1Router(): Router {
       );
 
       const { user, sessionToken } = await bootstrapFirstAdmin({
+        ...body,
+        ipAddress: getClientIp(req),
+        userAgent: req.headers['user-agent'],
+      });
+      setSessionCookie(res, sessionToken);
+      res.status(201).json({ data: { user, sessionToken } });
+    })
+  );
+
+  router.post(
+    '/auth/claim-superadmin',
+    requireAuth,
+    requireRole('ADMIN'),
+    asyncHandler(async (req: AuthRequest, res) => {
+      const body = parseBody(
+        z.object({
+          fullName: z.string().min(2, 'Nama lengkap minimal 2 karakter').max(120),
+          username: z
+            .string()
+            .min(3, 'Username minimal 3 karakter')
+            .max(48)
+            .regex(/^[a-zA-Z0-9._-]+$/, 'Username hanya boleh huruf, angka, titik, garis bawah, atau strip'),
+          email: z.string().email('Format email tidak valid'),
+          password: z.string().min(8, 'Kata sandi minimal 8 karakter').max(128),
+        }),
+        req.body
+      );
+
+      const { user, sessionToken } = await claimFirstSuperAdmin({
+        actorUserId: req.authUser!.id,
         ...body,
         ipAddress: getClientIp(req),
         userAgent: req.headers['user-agent'],
@@ -260,12 +297,12 @@ export function createApiV1Router(): Router {
   );
 
   // ==========================================
-  // USER MANAGEMENT (ADMIN ONLY)
+  // USER MANAGEMENT (SUPERADMIN ONLY)
   // ==========================================
   router.get(
     '/users',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN'),
     asyncHandler(async (_req, res) => {
       const data = await listUsers();
       res.json({ data });
@@ -275,7 +312,7 @@ export function createApiV1Router(): Router {
   router.post(
     '/users',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN'),
     asyncHandler(async (req: AuthRequest, res) => {
       const body = parseBody(
         z.object({
@@ -286,7 +323,7 @@ export function createApiV1Router(): Router {
             .max(48)
             .regex(/^[a-zA-Z0-9._-]+$/),
           email: z.string().email(),
-          role: z.enum(['ADMIN', 'SPOTTING', 'IRONING', 'PACKING']),
+          role: z.enum(['SUPERADMIN', 'ADMIN', 'SPOTTING', 'IRONING', 'PACKING']),
           password: z.string().min(8).max(128).optional(),
         }),
         req.body
@@ -303,7 +340,7 @@ export function createApiV1Router(): Router {
   router.get(
     '/users/:id',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN'),
     asyncHandler(async (req, res) => {
       const userId = assertUuid(req.params.id, 'user_id');
       const user = await getUserById(userId);
@@ -314,13 +351,13 @@ export function createApiV1Router(): Router {
   router.patch(
     '/users/:id',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN'),
     asyncHandler(async (req: AuthRequest, res) => {
       const targetUserId = assertUuid(req.params.id, 'user_id');
       const body = parseBody(
         z.object({
           fullName: z.string().min(2).max(120).optional(),
-          role: z.enum(['ADMIN', 'SPOTTING', 'IRONING', 'PACKING']).optional(),
+          role: z.enum(['SUPERADMIN', 'ADMIN', 'SPOTTING', 'IRONING', 'PACKING']).optional(),
           isActive: z.boolean().optional(),
           password: z.string().min(8).max(128).optional(),
         }),
@@ -336,8 +373,23 @@ export function createApiV1Router(): Router {
     })
   );
 
+  router.delete(
+    '/users/:id',
+    requireAuth,
+    requireRole('SUPERADMIN'),
+    asyncHandler(async (req: AuthRequest, res) => {
+      const targetUserId = assertUuid(req.params.id, 'user_id');
+      const result = await deleteStaffUser({
+        actorUserId: req.authUser!.id,
+        targetUserId,
+        ipAddress: getClientIp(req),
+      });
+      res.json({ data: result });
+    })
+  );
+
   // ==========================================
-  // WORKFLOW TEMPLATES & SETTINGS
+  // WORKFLOW TEMPLATES & SETTINGS (SETTINGS: SUPERADMIN ONLY)
   // ==========================================
   router.get(
     '/workflow-templates',
@@ -351,7 +403,7 @@ export function createApiV1Router(): Router {
   router.get(
     '/settings',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN'),
     asyncHandler(async (_req, res) => {
       const data = await getSystemSettings();
       res.json({ data });
@@ -361,7 +413,7 @@ export function createApiV1Router(): Router {
   router.patch(
     '/settings/:key',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN'),
     asyncHandler(async (req: AuthRequest, res) => {
       const key = String(req.params.key || '');
       if (!['sla_hours', 'photo_policy', 'checklist_templates'].includes(key)) {
@@ -379,12 +431,12 @@ export function createApiV1Router(): Router {
   );
 
   // ==========================================
-  // ORDERS (ADMIN MANAGEMENT, AUTH READ FOR GARMENT CONTEXT)
+  // ORDERS (OPERATIONAL: SUPERADMIN / ADMIN, CANCEL & DELETE: SUPERADMIN ONLY)
   // ==========================================
   router.post(
     '/orders',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (req: AuthRequest, res) => {
       const body = parseBody(
         z.object({
@@ -415,7 +467,7 @@ export function createApiV1Router(): Router {
   router.get(
     '/orders',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (req, res) => {
       const query = parseBody(
         z.object({
@@ -437,7 +489,7 @@ export function createApiV1Router(): Router {
   router.get(
     '/orders/:id',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (req, res) => {
       const orderId = assertUuid(req.params.id, 'order_id');
       const order = await getOrderById(orderId);
@@ -448,7 +500,7 @@ export function createApiV1Router(): Router {
   router.patch(
     '/orders/:id',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (req: AuthRequest, res) => {
       const orderId = assertUuid(req.params.id, 'order_id');
       const body = parseBody(
@@ -477,7 +529,7 @@ export function createApiV1Router(): Router {
   router.post(
     '/orders/:id/cancel',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN'),
     asyncHandler(async (req: AuthRequest, res) => {
       const orderId = assertUuid(req.params.id, 'order_id');
       const body = parseBody(
@@ -494,10 +546,25 @@ export function createApiV1Router(): Router {
     })
   );
 
+  router.delete(
+    '/orders/:id',
+    requireAuth,
+    requireRole('SUPERADMIN'),
+    asyncHandler(async (req: AuthRequest, res) => {
+      const orderId = assertUuid(req.params.id, 'order_id');
+      const result = await deleteOrder({
+        actorUserId: req.authUser!.id,
+        orderId,
+        ipAddress: getClientIp(req),
+      });
+      res.json({ data: result });
+    })
+  );
+
   router.post(
     '/orders/:id/pickup',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (req: AuthRequest, res) => {
       const orderId = assertUuid(req.params.id, 'order_id');
       const body = parseBody(
@@ -521,12 +588,12 @@ export function createApiV1Router(): Router {
   );
 
   // ==========================================
-  // GARMENTS
+  // GARMENTS (DELETE: SUPERADMIN ONLY)
   // ==========================================
   router.post(
     '/garments',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (req: AuthRequest, res) => {
       const body = parseBody(
         z.object({
@@ -605,7 +672,7 @@ export function createApiV1Router(): Router {
   router.patch(
     '/garments/:id',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (req: AuthRequest, res) => {
       const garmentId = assertUuid(req.params.id, 'garment_id');
       // Explicitly block attempts to mutate status/department via generic PATCH
@@ -647,6 +714,23 @@ export function createApiV1Router(): Router {
         ipAddress: getClientIp(req),
       });
       res.json({ data: updated });
+    })
+  );
+
+  router.delete(
+    '/garments/:id',
+    requireAuth,
+    requireRole('SUPERADMIN'),
+    asyncHandler(async (req: AuthRequest, res) => {
+      const garmentId = assertUuid(req.params.id, 'garment_id');
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+      const result = await softDeleteGarment({
+        actorUserId: req.authUser!.id,
+        garmentId,
+        reason,
+        ipAddress: getClientIp(req),
+      });
+      res.json({ data: result });
     })
   );
 
@@ -751,7 +835,7 @@ export function createApiV1Router(): Router {
   router.delete(
     '/photos/:id',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN'),
     asyncHandler(async (req: AuthRequest, res) => {
       const photoId = assertUuid(req.params.id, 'photo_id');
       await softDeletePhoto({
@@ -957,7 +1041,7 @@ export function createApiV1Router(): Router {
   router.post(
     '/garments/:id/resume',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (req: AuthRequest, res) => {
       const garmentId = assertUuid(req.params.id, 'garment_id');
       const body = parseBody(
@@ -1034,7 +1118,7 @@ export function createApiV1Router(): Router {
   router.patch(
     '/issues/:id/resolve',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (req: AuthRequest, res) => {
       const issueId = assertUuid(req.params.id, 'issue_id');
       const body = parseBody(
@@ -1057,7 +1141,7 @@ export function createApiV1Router(): Router {
   router.get(
     '/archive',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (req, res) => {
       const query = parseBody(
         z.object({
@@ -1078,7 +1162,7 @@ export function createApiV1Router(): Router {
   router.get(
     '/archive/:orderId',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (req, res) => {
       const orderId = assertUuid(req.params.orderId, 'order_id');
       const data = await getOrderById(orderId);
@@ -1089,7 +1173,7 @@ export function createApiV1Router(): Router {
   router.get(
     '/reports/overview',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (_req, res) => {
       const data = await getAdminOverview();
       res.json({ data });
@@ -1099,7 +1183,7 @@ export function createApiV1Router(): Router {
   router.get(
     '/reports/departments',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (_req, res) => {
       const data = await getDepartmentsReport();
       res.json({ data });
@@ -1109,7 +1193,7 @@ export function createApiV1Router(): Router {
   router.get(
     '/reports/completed',
     requireAuth,
-    requireRole('ADMIN'),
+    requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (_req, res) => {
       const data = await getCompletedReport();
       res.json({ data });

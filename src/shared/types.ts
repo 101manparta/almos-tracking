@@ -1,4 +1,12 @@
-export type RoleCode = 'ADMIN' | 'SPOTTING' | 'IRONING' | 'PACKING';
+export type RoleCode = 'SUPERADMIN' | 'ADMIN' | 'SPOTTING' | 'IRONING' | 'PACKING';
+
+export function isSuperAdminRole(role?: RoleCode | string | null): boolean {
+  return role === 'SUPERADMIN';
+}
+
+export function isManagementRole(role?: RoleCode | string | null): boolean {
+  return role === 'SUPERADMIN' || role === 'ADMIN';
+}
 
 export type Department = 'ADMIN' | 'SPOTTING' | 'IRONING' | 'PACKING' | 'PICKUP';
 

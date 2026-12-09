@@ -6,11 +6,13 @@ import {
   PackageCheck,
   Plus,
   Shirt,
+  Trash2,
 } from 'lucide-react';
 import { useState } from 'react';
 import { RegisterGarmentModal } from '../../components/garments/RegisterGarmentModal.tsx';
 import type { AppRoute } from '../../components/layout/AppShell.tsx';
 import {
+  ConfirmDialog,
   EmptyState,
   ErrorBanner,
   LoadingSkeleton,
@@ -24,7 +26,7 @@ import {
   formatDateTime,
   ORDER_CATEGORY_LABELS,
 } from '../../lib/labels.ts';
-import type { Department, OrderCategory, OrderStatus } from '../../shared/types.ts';
+import { isSuperAdminRole, type Department, type OrderCategory, type OrderStatus } from '../../shared/types.ts';
 
 interface OrderDetailData {
   id: string;
@@ -72,11 +74,13 @@ export function OrderDetailPage({
   orderId: string;
   onNavigate: (p: AppRoute) => void;
 }) {
-  const { notify } = useAuth();
+  const { user, notify } = useAuth();
+  const isSuperAdmin = isSuperAdminRole(user?.role);
   const queryClient = useQueryClient();
   const [addGarmentOpen, setAddGarmentOpen] = useState(false);
   const [pickupOpen, setPickupOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [deleteOrderOpen, setDeleteOrderOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
 
   const [recipientName, setRecipientName] = useState('');
@@ -138,6 +142,20 @@ export function OrderDetailPage({
     },
     onError: (err) => {
       notify('error', err instanceof ApiClientError ? err.message : 'Gagal membatalkan pesanan.');
+    },
+  });
+
+  const deleteOrderMutation = useMutation({
+    mutationFn: async () => apiFetch(`/api/v1/orders/${orderId}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      setDeleteOrderOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['orders'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
+      notify('info', 'Pesanan kosong berhasil dihapus.');
+      onNavigate('/pesanan');
+    },
+    onError: (err) => {
+      notify('error', err instanceof ApiClientError ? err.message : 'Gagal menghapus pesanan.');
     },
   });
 
@@ -226,14 +244,26 @@ export function OrderDetailPage({
                 Konfirmasi Pengambilan
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setCancelOpen(true)}
-              className="min-h-[42px] px-3.5 rounded-xl border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1.5"
-            >
-              <Ban className="h-4 w-4" />
-              Batalkan
-            </button>
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => setCancelOpen(true)}
+                className="min-h-[42px] px-3.5 rounded-xl border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1.5"
+              >
+                <Ban className="h-4 w-4" />
+                Batalkan
+              </button>
+            )}
+            {isSuperAdmin && order.garments.length === 0 && (
+              <button
+                type="button"
+                onClick={() => setDeleteOrderOpen(true)}
+                className="min-h-[42px] px-3.5 rounded-xl border border-red-300 bg-white text-xs font-semibold text-red-700 hover:bg-red-50 inline-flex items-center gap-1.5"
+              >
+                <Trash2 className="h-4 w-4" />
+                Hapus
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -541,6 +571,17 @@ export function OrderDetailPage({
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={deleteOrderOpen}
+        onClose={() => setDeleteOrderOpen(false)}
+        onConfirm={() => deleteOrderMutation.mutate()}
+        title="Hapus Pesanan Kosong"
+        message={`Pesanan ${order.orderCode} (${order.customerName}) akan dihapus permanen. Tindakan ini hanya tersedia untuk Super Admin pada pesanan yang belum memiliki barang.`}
+        confirmLabel="Ya, Hapus Pesanan"
+        danger
+        isPending={deleteOrderMutation.isPending}
+      />
     </div>
   );
 }

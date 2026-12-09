@@ -1,10 +1,11 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyRound, Plus, Shield, UserCheck, UserX } from 'lucide-react';
+import { KeyRound, Plus, Shield, Trash2, UserCheck, UserX } from 'lucide-react';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import {
+  ConfirmDialog,
   ErrorBanner,
   LoadingSkeleton,
   Modal,
@@ -21,7 +22,7 @@ const createUserSchema = z.object({
     .min(3, 'Username minimal 3 karakter')
     .regex(/^[a-zA-Z0-9._-]+$/, 'Hanya huruf, angka, titik, garis bawah, atau strip'),
   email: z.string().email('Format email tidak valid'),
-  role: z.enum(['ADMIN', 'SPOTTING', 'IRONING', 'PACKING']),
+  role: z.enum(['SUPERADMIN', 'ADMIN', 'SPOTTING', 'IRONING', 'PACKING']),
   password: z.string().min(8, 'Kata sandi minimal 8 karakter'),
 });
 
@@ -43,6 +44,7 @@ export function UsersPage() {
   const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<UserRow | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<UserRow | null>(null);
   const [editFullName, setEditFullName] = useState('');
   const [editPassword, setEditPassword] = useState('');
 
@@ -137,6 +139,18 @@ export function UsersPage() {
     },
   });
 
+  const deleteUserMutation = useMutation({
+    mutationFn: async (id: string) => apiFetch(`/api/v1/users/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      setDeleteTarget(null);
+      queryClient.invalidateQueries({ queryKey: ['users-list'] });
+      notify('info', 'Akun pengguna berhasil dihapus.');
+    },
+    onError: (err) => {
+      notify('error', err instanceof ApiClientError ? err.message : 'Gagal menghapus akun.');
+    },
+  });
+
   if (isLoading) return <LoadingSkeleton rows={4} />;
   if (isError) {
     return (
@@ -153,7 +167,7 @@ export function UsersPage() {
         <div>
           <h1 className="text-2xl font-bold text-[#12345A]">Manajemen Pengguna & Peran</h1>
           <p className="text-sm text-slate-500">
-            Kelola akun Admin, Staf Spotting, Staf Ironing, dan Staf Packing.
+            Khusus Super Admin: kelola akun Super Admin, Administrator, Staf Spotting, Staf Ironing, dan Staf Packing.
           </p>
         </div>
         <button
@@ -235,17 +249,28 @@ export function UsersPage() {
                         Edit / Reset Sandi
                       </button>
                       {u.id !== currentUser?.id ? (
-                        <button
-                          type="button"
-                          onClick={() => toggleMutation.mutate(u)}
-                          className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold ${
-                            u.isActive
-                              ? 'border-red-200 text-red-700 hover:bg-red-50'
-                              : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
-                          }`}
-                        >
-                          {u.isActive ? 'Nonaktifkan' : 'Aktifkan'}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => toggleMutation.mutate(u)}
+                            className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold ${
+                              u.isActive
+                                ? 'border-red-200 text-red-700 hover:bg-red-50'
+                                : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
+                            }`}
+                          >
+                            {u.isActive ? 'Nonaktifkan' : 'Aktifkan'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(u)}
+                            aria-label={`Hapus ${u.username}`}
+                            className="min-h-[36px] px-2.5 rounded-lg border border-red-200 text-xs font-semibold text-red-700 hover:bg-red-50 inline-flex items-center gap-1"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Hapus
+                          </button>
+                        </>
                       ) : (
                         <span className="text-xs text-slate-400 inline-flex items-center gap-1 px-1">
                           <Shield className="h-3.5 w-3.5" /> Anda
@@ -416,6 +441,21 @@ export function UsersPage() {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => deleteTarget && deleteUserMutation.mutate(deleteTarget.id)}
+        title="Hapus Akun Pengguna"
+        message={
+          deleteTarget
+            ? `Hapus akun ${deleteTarget.fullName} (@${deleteTarget.username})? Akun yang sudah memiliki riwayat aktivitas tidak dapat dihapus dan harus dinonaktifkan.`
+            : ''
+        }
+        confirmLabel="Ya, Hapus Akun"
+        danger
+        isPending={deleteUserMutation.isPending}
+      />
     </div>
   );
 }

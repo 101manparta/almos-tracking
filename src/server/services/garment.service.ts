@@ -834,6 +834,81 @@ export async function softDeletePhoto(params: {
   });
 }
 
+export async function softDeleteGarment(params: {
+  actorUserId: string;
+  garmentId: string;
+  reason?: string;
+  ipAddress?: string;
+}) {
+  const existing = await db
+    .select()
+    .from(garments)
+    .where(and(eq(garments.id, params.garmentId), isNull(garments.deletedAt)))
+    .limit(1);
+
+  if (!existing.length) {
+    throw new AppError(404, 'GARMENT_NOT_FOUND', 'Barang tidak ditemukan.');
+  }
+
+  const garment = existing[0];
+  if (garment.currentStatus === 'PICKED_UP') {
+    throw new AppError(
+      409,
+      'GARMENT_ARCHIVED',
+      'Barang yang sudah diambil/diarsipkan tidak dapat dihapus.'
+    );
+  }
+
+  await db.transaction(async (tx) => {
+    const now = new Date();
+    await tx
+      .update(garments)
+      .set({
+        deletedAt: now,
+        version: garment.version + 1,
+        updatedAt: now,
+      })
+      .where(eq(garments.id, garment.id));
+
+    const remainingSiblings = await tx
+      .select({ currentStatus: garments.currentStatus })
+      .from(garments)
+      .where(and(eq(garments.orderId, garment.orderId), isNull(garments.deletedAt)));
+
+    if (
+      remainingSiblings.length > 0 &&
+      remainingSiblings.every((g) => g.currentStatus === 'READY_FOR_PICKUP')
+    ) {
+      await tx
+        .update(orders)
+        .set({ status: 'READY_FOR_PICKUP', updatedAt: now })
+        .where(and(eq(orders.id, garment.orderId), eq(orders.status, 'ACTIVE')));
+    } else if (remainingSiblings.length === 0) {
+      await tx
+        .update(orders)
+        .set({ status: 'ACTIVE', updatedAt: now })
+        .where(and(eq(orders.id, garment.orderId), eq(orders.status, 'READY_FOR_PICKUP')));
+    }
+
+    await writeAuditLog(tx, {
+      actorUserId: params.actorUserId,
+      action: 'GARMENT_DELETED',
+      entityType: 'GARMENT',
+      entityId: garment.id,
+      metadata: {
+        garmentCode: garment.garmentCode,
+        orderId: garment.orderId,
+        physicalTagNumber: garment.physicalTagNumber,
+        previousStatus: garment.currentStatus,
+        reason: params.reason?.trim() || null,
+      },
+      ipAddress: params.ipAddress,
+    });
+  });
+
+  return { deleted: true, id: garment.id, orderId: garment.orderId };
+}
+
 export async function getPhotoMetadata(photoId: string) {
   const rows = await db
     .select()

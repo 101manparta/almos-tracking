@@ -8,10 +8,12 @@ import { AppError } from '../src/server/errors/app-error.ts';
 import { validateLoginPortalAccess } from '../src/server/services/auth.service.ts';
 
 describe('Portal Login Access & Route Protection Rules', () => {
-  it('allows ADMIN only via ADMIN portal', () => {
-    expect(() =>
-      validateLoginPortalAccess({ actualRole: 'ADMIN', portal: 'ADMIN' })
-    ).not.toThrow();
+  it('allows SUPERADMIN and ADMIN only via ADMIN portal', () => {
+    for (const mgmtRole of ['SUPERADMIN', 'ADMIN'] as const) {
+      expect(() =>
+        validateLoginPortalAccess({ actualRole: mgmtRole, portal: 'ADMIN' })
+      ).not.toThrow();
+    }
 
     for (const empRole of ['SPOTTING', 'IRONING', 'PACKING'] as const) {
       try {
@@ -25,7 +27,7 @@ describe('Portal Login Access & Route Protection Rules', () => {
     }
   });
 
-  it('allows matching employee division and rejects ADMIN or wrong division on EMPLOYEE portal', () => {
+  it('allows matching employee division and rejects SUPERADMIN, ADMIN, or wrong division on EMPLOYEE portal', () => {
     for (const div of ['SPOTTING', 'IRONING', 'PACKING'] as const) {
       expect(() =>
         validateLoginPortalAccess({
@@ -36,16 +38,18 @@ describe('Portal Login Access & Route Protection Rules', () => {
       ).not.toThrow();
     }
 
-    try {
-      validateLoginPortalAccess({
-        actualRole: 'ADMIN',
-        portal: 'EMPLOYEE',
-        selectedDivision: 'SPOTTING',
-      });
-      expect.unreachable('Admin should be rejected on EMPLOYEE portal');
-    } catch (err) {
-      expect((err as AppError).statusCode).toBe(403);
-      expect((err as AppError).code).toBe('ROLE_PORTAL_MISMATCH');
+    for (const mgmtRole of ['SUPERADMIN', 'ADMIN'] as const) {
+      try {
+        validateLoginPortalAccess({
+          actualRole: mgmtRole,
+          portal: 'EMPLOYEE',
+          selectedDivision: 'SPOTTING',
+        });
+        expect.unreachable(`${mgmtRole} should be rejected on EMPLOYEE portal`);
+      } catch (err) {
+        expect((err as AppError).statusCode).toBe(403);
+        expect((err as AppError).code).toBe('ROLE_PORTAL_MISMATCH');
+      }
     }
 
     try {
@@ -85,15 +89,25 @@ describe('Portal Login Access & Route Protection Rules', () => {
     expect(normalizePublicRoute('/')).toBe('/login');
   });
 
-  it('isolates authenticated dashboard routes strictly by verified role', () => {
+  it('isolates authenticated dashboard and superadmin-only routes strictly by verified role', () => {
+    expect(getDivisionDashboardRoute('SUPERADMIN')).toBe('/admin/dashboard');
     expect(getDivisionDashboardRoute('ADMIN')).toBe('/admin/dashboard');
     expect(getDivisionDashboardRoute('SPOTTING')).toBe('/spotting/dashboard');
     expect(getDivisionDashboardRoute('IRONING')).toBe('/ironing/dashboard');
     expect(getDivisionDashboardRoute('PACKING')).toBe('/packing/dashboard');
 
+    expect(normalizeRouteForRole('/spotting/dashboard', 'SUPERADMIN')).toBe('/admin/dashboard');
+    expect(normalizeRouteForRole('/pengguna', 'SUPERADMIN')).toBe('/pengguna');
+    expect(normalizeRouteForRole('/pengaturan', 'SUPERADMIN')).toBe('/pengaturan');
+    expect(normalizeRouteForRole('/pesanan', 'SUPERADMIN')).toBe('/pesanan');
+
     expect(normalizeRouteForRole('/spotting/dashboard', 'ADMIN')).toBe('/admin/dashboard');
     expect(normalizeRouteForRole('/pesanan', 'ADMIN')).toBe('/pesanan');
+    expect(normalizeRouteForRole('/pengguna', 'ADMIN')).toBe('/admin/dashboard');
+    expect(normalizeRouteForRole('/pengaturan', 'ADMIN')).toBe('/admin/dashboard');
+
     expect(normalizeRouteForRole('/admin/dashboard', 'SPOTTING')).toBe('/spotting/dashboard');
+    expect(normalizeRouteForRole('/pengguna', 'SPOTTING')).toBe('/spotting/dashboard');
     expect(normalizeRouteForRole('/ironing/dashboard', 'SPOTTING')).toBe('/spotting/dashboard');
     expect(normalizeRouteForRole('/packing/dashboard', 'IRONING')).toBe('/ironing/dashboard');
     expect(normalizeRouteForRole('/staff/antrean', 'PACKING')).toBe('/staff/antrean');

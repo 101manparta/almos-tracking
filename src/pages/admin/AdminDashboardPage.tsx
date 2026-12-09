@@ -4,12 +4,14 @@ import {
   ArrowRight,
   Clock,
   Layers,
+  Loader2,
   PackageCheck,
   PauseCircle,
   Plus,
+  ShieldCheck,
   Shirt,
 } from 'lucide-react';
-import { useState } from 'react';
+import React, { useState } from 'react';
 import type { AppRoute } from '../../components/layout/AppShell.tsx';
 import {
   EmptyState,
@@ -18,7 +20,8 @@ import {
   StatCard,
   StatusBadge,
 } from '../../components/ui/Primitives.tsx';
-import { apiFetch } from '../../lib/api.ts';
+import { useAuth } from '../../contexts/AuthContext.tsx';
+import { apiFetch, ApiClientError } from '../../lib/api.ts';
 import { DEPARTMENT_LABELS, formatDateTime } from '../../lib/labels.ts';
 
 interface OverviewResponse {
@@ -76,7 +79,14 @@ interface OverviewResponse {
 }
 
 export function AdminDashboardPage({ onNavigate }: { onNavigate: (p: AppRoute) => void }) {
+  const { user, needsSuperAdminClaim, claimSuperAdmin, notify } = useAuth();
   const [creatingOrderRedirect] = useState(false);
+
+  const [saFullName, setSaFullName] = useState('');
+  const [saUsername, setSaUsername] = useState('');
+  const [saEmail, setSaEmail] = useState('');
+  const [saPassword, setSaPassword] = useState('');
+  const [saSubmitting, setSaSubmitting] = useState(false);
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['admin-overview'],
@@ -85,6 +95,30 @@ export function AdminDashboardPage({ onNavigate }: { onNavigate: (p: AppRoute) =
       return res.data;
     },
   });
+
+  const handleClaimSuperAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (saFullName.trim().length < 2 || saUsername.trim().length < 3 || !saEmail.trim() || saPassword.length < 8) {
+      notify('error', 'Lengkapi nama, username, email valid, dan kata sandi min. 8 karakter.');
+      return;
+    }
+    setSaSubmitting(true);
+    try {
+      await claimSuperAdmin({
+        fullName: saFullName.trim(),
+        username: saUsername.trim(),
+        email: saEmail.trim(),
+        password: saPassword,
+      });
+    } catch (err) {
+      notify(
+        'error',
+        err instanceof ApiClientError ? err.message : 'Gagal mengaktifkan Super Admin pertama.'
+      );
+    } finally {
+      setSaSubmitting(false);
+    }
+  };
 
   if (isLoading) return <LoadingSkeleton rows={6} />;
   if (isError) {
@@ -134,6 +168,85 @@ export function AdminDashboardPage({ onNavigate }: { onNavigate: (p: AppRoute) =
           </button>
         </div>
       </div>
+
+      {/* One-time Super Admin Claim Banner when DB only has ADMIN */}
+      {needsSuperAdminClaim && user?.role === 'ADMIN' && (
+        <div className="rounded-2xl bg-[#FFF3E4] border border-[#F7941D]/40 p-5 shadow-xs space-y-4">
+          <div className="flex items-start gap-3">
+            <ShieldCheck className="h-5 w-5 text-[#B45309] shrink-0 mt-0.5" />
+            <div>
+              <h2 className="text-base font-bold text-[#12345A]">
+                Aktifkan Akun Super Admin Pertama
+              </h2>
+              <p className="mt-0.5 text-xs text-[#92400E] leading-relaxed">
+                Sistem belum memiliki akun <span className="font-bold">Super Admin</span>. Buat akun
+                Super Admin utama sekarang untuk memegang kendali penuh (hapus/batalkan data,
+                manajemen pengguna, dan pengaturan sistem). Form ini otomatis terkunci setelah 1 Super
+                Admin aktif.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleClaimSuperAdmin} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <input
+              type="text"
+              required
+              value={saFullName}
+              onChange={(e) => setSaFullName(e.target.value)}
+              placeholder="Nama Lengkap Super Admin"
+              className="h-11 px-3.5 rounded-xl border border-amber-300 bg-white text-sm text-[#12345A]"
+            />
+            <input
+              type="text"
+              required
+              value={saUsername}
+              onChange={(e) => setSaUsername(e.target.value)}
+              placeholder="Username (mis. owner)"
+              className="h-11 px-3.5 rounded-xl border border-amber-300 bg-white font-mono text-sm text-[#12345A]"
+            />
+            <input
+              type="email"
+              required
+              value={saEmail}
+              onChange={(e) => setSaEmail(e.target.value)}
+              placeholder="Email Super Admin"
+              className="h-11 px-3.5 rounded-xl border border-amber-300 bg-white text-sm text-[#12345A]"
+            />
+            <div className="flex gap-2">
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={saPassword}
+                onChange={(e) => setSaPassword(e.target.value)}
+                placeholder="Sandi (min. 8)"
+                className="flex-1 min-w-0 h-11 px-3.5 rounded-xl border border-amber-300 bg-white text-sm text-[#12345A]"
+              />
+              <button
+                type="submit"
+                disabled={saSubmitting}
+                className="min-h-[44px] px-4 rounded-xl bg-[#0756B8] hover:bg-[#064596] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+              >
+                {saSubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Aktifkan
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Subtle role boundary info for restricted ADMIN */}
+      {user?.role === 'ADMIN' && !needsSuperAdminClaim && (
+        <div className="rounded-xl bg-[#EAF3FF]/70 border border-[#0756B8]/20 px-4 py-3 flex items-start gap-2.5 text-xs text-[#12345A]">
+          <ShieldCheck className="h-4 w-4 text-[#0756B8] shrink-0 mt-0.5" />
+          <p className="leading-relaxed">
+            Anda masuk sebagai <span className="font-bold">Administrator (Operasional)</span>. Anda
+            dapat membuat pesanan, mendaftarkan barang, mengelola hold/kendala, dan mengonfirmasi
+            pengambilan. Hak hapus data, pembatalan pesanan, manajemen pengguna, dan pengaturan
+            sistem dikelola khusus oleh <span className="font-bold">Super Admin</span>.
+          </p>
+        </div>
+      )}
 
       {isEmptySystem ? (
         <EmptyState

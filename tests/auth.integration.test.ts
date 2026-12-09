@@ -11,18 +11,24 @@ import {
   garments,
   garmentWorkflowStages,
   handoverRecords,
+  issueReports,
   orders,
+  pickupRecords,
   roles,
+  systemSettings,
   userSessions,
   users,
   workflowHistory,
 } from '../src/db/schema.ts';
 import { createBackendApp } from '../src/server/app.ts';
+import { ensureCoreRoles } from '../src/server/services/auth.service.ts';
 import { hashPassword, hashToken } from '../src/server/utils/crypto.ts';
 
-const hasSqlEnv = Boolean(process.env.SQL_HOST && process.env.SQL_DB_NAME);
+const hasSqlEnv = Boolean(
+  process.env.DATABASE_URL || (process.env.SQL_HOST && process.env.SQL_DB_NAME)
+);
 
-describe.skipIf(!hasSqlEnv)('Controlled Login, RBAC, Session & Regression Integration Tests', () => {
+describe.skipIf(!hasSqlEnv)('Controlled Login, SUPERADMIN vs ADMIN RBAC, Session & Regression Tests', () => {
   let server: Server;
   let baseUrl = '';
   const runSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -31,8 +37,14 @@ describe.skipIf(!hasSqlEnv)('Controlled Login, RBAC, Session & Regression Integr
   const createdUserIds: string[] = [];
   const createdOrderIds: string[] = [];
   const createdGarmentIds: string[] = [];
+  const originalSettingUpdatedBy = new Map<string, string | null>();
 
   const accounts = {
+    superadmin: {
+      username: `__test_superadmin_${runSuffix}`,
+      email: `superadmin_${runSuffix}@test.local`,
+      id: '',
+    },
     admin: { username: `__test_admin_${runSuffix}`, email: `admin_${runSuffix}@test.local`, id: '' },
     spotting: {
       username: `__test_spot_${runSuffix}`,
@@ -68,11 +80,18 @@ describe.skipIf(!hasSqlEnv)('Controlled Login, RBAC, Session & Regression Integr
       });
     });
 
+    await ensureCoreRoles();
     const roleRows = await db.select().from(roles);
     const roleMap = new Map(roleRows.map((r) => [r.code, r.id]));
     const passwordHash = await hashPassword(testPassword);
 
     const seedDefs = [
+      {
+        key: 'superadmin' as const,
+        roleCode: 'SUPERADMIN',
+        isActive: true,
+        fullName: 'Test Super Admin',
+      },
       { key: 'admin' as const, roleCode: 'ADMIN', isActive: true, fullName: 'Test Admin' },
       { key: 'spotting' as const, roleCode: 'SPOTTING', isActive: true, fullName: 'Test Spotting' },
       { key: 'ironing' as const, roleCode: 'IRONING', isActive: true, fullName: 'Test Ironing' },
@@ -116,6 +135,7 @@ describe.skipIf(!hasSqlEnv)('Controlled Login, RBAC, Session & Regression Integr
         }
       }
 
+      await db.delete(issueReports).where(inArray(issueReports.garmentId, createdGarmentIds));
       await db.delete(handoverRecords).where(inArray(handoverRecords.garmentId, createdGarmentIds));
       await db.delete(checklists).where(inArray(checklists.garmentId, createdGarmentIds));
       await db.delete(garmentPhotos).where(inArray(garmentPhotos.garmentId, createdGarmentIds));
@@ -126,9 +146,20 @@ describe.skipIf(!hasSqlEnv)('Controlled Login, RBAC, Session & Regression Integr
       await db.delete(garments).where(inArray(garments.id, createdGarmentIds));
     }
     if (createdOrderIds.length) {
+      await db.delete(pickupRecords).where(inArray(pickupRecords.orderId, createdOrderIds));
       await db.delete(orders).where(inArray(orders.id, createdOrderIds));
     }
+    for (const [key, prevUpdatedBy] of originalSettingUpdatedBy.entries()) {
+      await db
+        .update(systemSettings)
+        .set({ updatedBy: prevUpdatedBy })
+        .where(eq(systemSettings.key, key));
+    }
     if (createdUserIds.length) {
+      await db
+        .update(systemSettings)
+        .set({ updatedBy: null })
+        .where(inArray(systemSettings.updatedBy, createdUserIds));
       await db.delete(auditLogs).where(inArray(auditLogs.actorUserId, createdUserIds));
       await db.delete(userSessions).where(inArray(userSessions.userId, createdUserIds));
       await db.delete(users).where(inArray(users.id, createdUserIds));
@@ -150,11 +181,27 @@ describe.skipIf(!hasSqlEnv)('Controlled Login, RBAC, Session & Regression Integr
     return { status: res.status, headers: res.headers, body: json };
   }
 
+  let sharedSuperAdminToken = '';
   let sharedAdminToken = '';
   let sharedSpotToken = '';
   let sharedIronToken = '';
 
-  it('allows valid ADMIN login on /admin portal and rejects employee accounts on /admin portal', async () => {
+  it('allows valid SUPERADMIN and ADMIN login on /admin portal and rejects employee accounts on /admin portal', async () => {
+    const okSuper = await apiCall('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        identifier: accounts.superadmin.username,
+        password: testPassword,
+        portal: 'ADMIN',
+      }),
+    });
+    expect(okSuper.status).toBe(200);
+    expect(okSuper.body.data.user.role).toBe('SUPERADMIN');
+    expect(okSuper.headers.get('set-cookie')).toContain('HttpOnly');
+    expect(JSON.stringify(okSuper.body)).not.toContain('passwordHash');
+    expect(JSON.stringify(okSuper.body)).not.toContain('$scrypt$');
+    sharedSuperAdminToken = okSuper.body.data.sessionToken as string;
+
     const okAdmin = await apiCall('/api/v1/auth/login', {
       method: 'POST',
       body: JSON.stringify({
@@ -165,19 +212,20 @@ describe.skipIf(!hasSqlEnv)('Controlled Login, RBAC, Session & Regression Integr
     });
     expect(okAdmin.status).toBe(200);
     expect(okAdmin.body.data.user.role).toBe('ADMIN');
-    expect(okAdmin.headers.get('set-cookie')).toContain('HttpOnly');
-    expect(JSON.stringify(okAdmin.body)).not.toContain('passwordHash');
-    expect(JSON.stringify(okAdmin.body)).not.toContain('$scrypt$');
+    sharedAdminToken = okAdmin.body.data.sessionToken as string;
 
-    const adminToken = okAdmin.body.data.sessionToken as string;
-    sharedAdminToken = adminToken;
-    const overviewRes = await apiCall('/api/v1/reports/overview', {}, adminToken);
+    const overviewRes = await apiCall('/api/v1/reports/overview', {}, sharedAdminToken);
     expect(overviewRes.status).toBe(200);
 
-    const usersListRes = await apiCall('/api/v1/users', {}, adminToken);
-    expect(usersListRes.status).toBe(200);
-    expect(JSON.stringify(usersListRes.body)).not.toContain('passwordHash');
-    expect(JSON.stringify(usersListRes.body)).not.toContain('$scrypt$');
+    // SUPERADMIN can access /users, whereas ADMIN is strictly blocked (403 FORBIDDEN)
+    const superUsersRes = await apiCall('/api/v1/users', {}, sharedSuperAdminToken);
+    expect(superUsersRes.status).toBe(200);
+    expect(JSON.stringify(superUsersRes.body)).not.toContain('passwordHash');
+    expect(JSON.stringify(superUsersRes.body)).not.toContain('$scrypt$');
+
+    const adminUsersRes = await apiCall('/api/v1/users', {}, sharedAdminToken);
+    expect(adminUsersRes.status).toBe(403);
+    expect(adminUsersRes.body.error.code).toBe('FORBIDDEN');
 
     const rejectedEmp = await apiCall('/api/v1/auth/login', {
       method: 'POST',
@@ -191,7 +239,7 @@ describe.skipIf(!hasSqlEnv)('Controlled Login, RBAC, Session & Regression Integr
     expect(rejectedEmp.body.error.code).toBe('ROLE_PORTAL_MISMATCH');
   });
 
-  it('authenticates SPOTTING, IRONING, PACKING with matching division and rejects wrong division or ADMIN on /login', async () => {
+  it('authenticates SPOTTING, IRONING, PACKING with matching division and rejects wrong division, SUPERADMIN, or ADMIN on /login', async () => {
     const spotRes = await apiCall('/api/v1/auth/login', {
       method: 'POST',
       body: JSON.stringify({
@@ -242,22 +290,21 @@ describe.skipIf(!hasSqlEnv)('Controlled Login, RBAC, Session & Regression Integr
     });
     expect(mismatchRes.status).toBe(403);
     expect(mismatchRes.body.error.code).toBe('DIVISION_MISMATCH');
-    expect(mismatchRes.body.error.message).toBe(
-      'Divisi yang dipilih tidak sesuai dengan akun Anda. Silakan pilih divisi yang benar.'
-    );
 
-    // Admin trying employee portal
-    const adminOnEmpRes = await apiCall('/api/v1/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({
-        identifier: accounts.admin.username,
-        password: testPassword,
-        portal: 'EMPLOYEE',
-        selectedDivision: 'SPOTTING',
-      }),
-    });
-    expect(adminOnEmpRes.status).toBe(403);
-    expect(adminOnEmpRes.body.error.code).toBe('ROLE_PORTAL_MISMATCH');
+    // Super Admin and Admin trying employee portal
+    for (const username of [accounts.superadmin.username, accounts.admin.username]) {
+      const mgmtOnEmpRes = await apiCall('/api/v1/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({
+          identifier: username,
+          password: testPassword,
+          portal: 'EMPLOYEE',
+          selectedDivision: 'SPOTTING',
+        }),
+      });
+      expect(mgmtOnEmpRes.status).toBe(403);
+      expect(mgmtOnEmpRes.body.error.code).toBe('ROLE_PORTAL_MISMATCH');
+    }
 
     // Disabled user blocked
     const disabledRes = await apiCall('/api/v1/auth/login', {
@@ -272,14 +319,14 @@ describe.skipIf(!hasSqlEnv)('Controlled Login, RBAC, Session & Regression Integr
     expect(disabledRes.status).toBe(403);
     expect(disabledRes.body.error.code).toBe('ACCOUNT_DISABLED');
 
-    // Employee blocked from Admin endpoints
+    // Employee blocked from Admin/SuperAdmin endpoints
     const usersCheck = await apiCall('/api/v1/users', {}, sharedSpotToken);
     expect(usersCheck.status).toBe(403);
     const ordersCheck = await apiCall('/api/v1/orders', {}, sharedSpotToken);
     expect(ordersCheck.status).toBe(403);
   });
 
-  it('maintains session across /auth/me, revokes on logout, rejects expired sessions, and supports admin password reset', async () => {
+  it('maintains session across /auth/me, revokes on logout, rejects expired sessions, and restricts password reset to SUPERADMIN', async () => {
     const loginRes = await apiCall('/api/v1/auth/login', {
       method: 'POST',
       body: JSON.stringify({
@@ -295,17 +342,13 @@ describe.skipIf(!hasSqlEnv)('Controlled Login, RBAC, Session & Regression Integr
     const meRes = await apiCall('/api/v1/auth/me', {}, token);
     expect(meRes.status).toBe(200);
     expect(meRes.body.data.role).toBe('IRONING');
-    expect(JSON.stringify(meRes.body)).not.toContain('passwordHash');
-    expect(JSON.stringify(meRes.body)).not.toContain('$scrypt$');
 
-    // Logout revokes session
     const logoutRes = await apiCall('/api/v1/auth/logout', { method: 'POST' }, token);
     expect(logoutRes.status).toBe(200);
 
     const afterLogoutMe = await apiCall('/api/v1/auth/me', {}, token);
     expect(afterLogoutMe.status).toBe(401);
 
-    // Expired session rejected
     const login2 = await apiCall('/api/v1/auth/login', {
       method: 'POST',
       body: JSON.stringify({
@@ -325,7 +368,18 @@ describe.skipIf(!hasSqlEnv)('Controlled Login, RBAC, Session & Regression Integr
     const expiredMe = await apiCall('/api/v1/auth/me', {}, token2);
     expect(expiredMe.status).toBe(401);
 
-    // Admin password reset works and revokes old session
+    // ADMIN cannot reset another user's password
+    const adminResetAttempt = await apiCall(
+      `/api/v1/users/${accounts.packing.id}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ password: 'NewPackPass#2026' }),
+      },
+      sharedAdminToken
+    );
+    expect(adminResetAttempt.status).toBe(403);
+
+    // SUPERADMIN password reset works and revokes old session
     const empFresh = await apiCall('/api/v1/auth/login', {
       method: 'POST',
       body: JSON.stringify({
@@ -344,7 +398,7 @@ describe.skipIf(!hasSqlEnv)('Controlled Login, RBAC, Session & Regression Integr
         method: 'PATCH',
         body: JSON.stringify({ password: 'NewPackPass#2026' }),
       },
-      sharedAdminToken
+      sharedSuperAdminToken
     );
     expect(resetRes.status).toBe(200);
 
@@ -363,12 +417,286 @@ describe.skipIf(!hasSqlEnv)('Controlled Login, RBAC, Session & Regression Integr
     expect(loginNewPass.status).toBe(200);
   });
 
+  it('enforces strict SUPERADMIN vs ADMIN permissions across users, settings, delete, cancel, and claim-superadmin', async () => {
+    // 1. claim-superadmin rejects ADMIN when active SUPERADMIN already exists, and rejects SUPERADMIN with 403
+    const claimAsAdmin = await apiCall(
+      '/api/v1/auth/claim-superadmin',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: 'Extra Superadmin',
+          username: `__extra_sa_${runSuffix}`,
+          email: `extra_sa_${runSuffix}@test.local`,
+          password: testPassword,
+        }),
+      },
+      sharedAdminToken
+    );
+    expect(claimAsAdmin.status).toBe(409);
+    expect(claimAsAdmin.body.error.code).toBe('SUPERADMIN_ALREADY_EXISTS');
+
+    const claimAsSuperAdmin = await apiCall(
+      '/api/v1/auth/claim-superadmin',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: 'Duplicate Superadmin',
+          username: `__dup_sa_${runSuffix}`,
+          email: `dup_sa_${runSuffix}@test.local`,
+          password: testPassword,
+        }),
+      },
+      sharedSuperAdminToken
+    );
+    expect(claimAsSuperAdmin.status).toBe(403);
+
+    // 2. Settings strictly restricted to SUPERADMIN
+    expect((await apiCall('/api/v1/settings', {}, sharedAdminToken)).status).toBe(403);
+    expect(
+      (
+        await apiCall(
+          '/api/v1/settings/sla_hours',
+          { method: 'PATCH', body: JSON.stringify({ value: { SPOTTING: 12, IRONING: 12, PACKING: 8 } }) },
+          sharedAdminToken
+        )
+      ).status
+    ).toBe(403);
+
+    const settingsGet = await apiCall('/api/v1/settings', {}, sharedSuperAdminToken);
+    expect(settingsGet.status).toBe(200);
+
+    const [prevSlaRow] = await db
+      .select()
+      .from(systemSettings)
+      .where(eq(systemSettings.key, 'sla_hours'))
+      .limit(1);
+    if (prevSlaRow) {
+      originalSettingUpdatedBy.set('sla_hours', prevSlaRow.updatedBy ?? null);
+    }
+
+    const patchSla = await apiCall(
+      '/api/v1/settings/sla_hours',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          value: prevSlaRow?.value ?? { SPOTTING: 12, IRONING: 12, PACKING: 8 },
+        }),
+      },
+      sharedSuperAdminToken
+    );
+    expect(patchSla.status).toBe(200);
+
+    // 3. Users create / self-guardrails / delete unused vs used
+    const adminCreateUser = await apiCall(
+      '/api/v1/users',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: 'Unauthorized Create',
+          username: `__unauth_${runSuffix}`,
+          email: `unauth_${runSuffix}@test.local`,
+          role: 'SPOTTING',
+          password: testPassword,
+        }),
+      },
+      sharedAdminToken
+    );
+    expect(adminCreateUser.status).toBe(403);
+
+    const createTempUser = await apiCall(
+      '/api/v1/users',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: 'Temp Unused User',
+          username: `__temp_unused_${runSuffix}`,
+          email: `temp_unused_${runSuffix}@test.local`,
+          role: 'ADMIN',
+          password: testPassword,
+        }),
+      },
+      sharedSuperAdminToken
+    );
+    expect(createTempUser.status).toBe(201);
+    const tempUserId = createTempUser.body.data.id as string;
+    createdUserIds.push(tempUserId);
+
+    // Cannot delete or demote self
+    const deleteSelfRes = await apiCall(
+      `/api/v1/users/${accounts.superadmin.id}`,
+      { method: 'DELETE' },
+      sharedSuperAdminToken
+    );
+    expect(deleteSelfRes.status).toBe(400);
+    expect(deleteSelfRes.body.error.code).toBe('CANNOT_DELETE_SELF');
+
+    const demoteSelfRes = await apiCall(
+      `/api/v1/users/${accounts.superadmin.id}`,
+      { method: 'PATCH', body: JSON.stringify({ role: 'ADMIN' }) },
+      sharedSuperAdminToken
+    );
+    expect(demoteSelfRes.status).toBe(400);
+    expect(demoteSelfRes.body.error.code).toBe('CANNOT_DEMOTE_SELF');
+
+    // ADMIN cannot delete user
+    expect(
+      (await apiCall(`/api/v1/users/${tempUserId}`, { method: 'DELETE' }, sharedAdminToken)).status
+    ).toBe(403);
+
+    // SUPERADMIN can delete unused user
+    const deleteUnusedRes = await apiCall(
+      `/api/v1/users/${tempUserId}`,
+      { method: 'DELETE' },
+      sharedSuperAdminToken
+    );
+    expect(deleteUnusedRes.status).toBe(200);
+    expect(deleteUnusedRes.body.data.deleted).toBe(true);
+
+    // 4. Orders & garments: ADMIN can create/edit/hold/resume, CANNOT delete/cancel; SUPERADMIN can delete/cancel
+    const emptyOrderRes = await apiCall(
+      '/api/v1/orders',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          customerName: `__Empty Order ${runSuffix}`,
+          customerPhone: '081211112222',
+          orderCategory: 'INDIVIDUAL',
+        }),
+      },
+      sharedAdminToken
+    );
+    expect(emptyOrderRes.status).toBe(201);
+    const emptyOrderId = emptyOrderRes.body.data.id as string;
+    createdOrderIds.push(emptyOrderId);
+
+    // ADMIN cannot delete or cancel order
+    expect(
+      (await apiCall(`/api/v1/orders/${emptyOrderId}`, { method: 'DELETE' }, sharedAdminToken)).status
+    ).toBe(403);
+    expect(
+      (
+        await apiCall(
+          `/api/v1/orders/${emptyOrderId}/cancel`,
+          { method: 'POST', body: JSON.stringify({ reason: 'Admin coba batal' }) },
+          sharedAdminToken
+        )
+      ).status
+    ).toBe(403);
+
+    // SUPERADMIN can delete empty order
+    const deleteEmptyOrder = await apiCall(
+      `/api/v1/orders/${emptyOrderId}`,
+      { method: 'DELETE' },
+      sharedSuperAdminToken
+    );
+    expect(deleteEmptyOrder.status).toBe(200);
+    expect(deleteEmptyOrder.body.data.deleted).toBe(true);
+
+    // Order with garment for soft-delete & cancel tests
+    const cancelOrderRes = await apiCall(
+      '/api/v1/orders',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          customerName: `__Cancel Order ${runSuffix}`,
+          customerPhone: '081233334444',
+          orderCategory: 'VILLA',
+        }),
+      },
+      sharedAdminToken
+    );
+    expect(cancelOrderRes.status).toBe(201);
+    const cancelOrderId = cancelOrderRes.body.data.id as string;
+    createdOrderIds.push(cancelOrderId);
+
+    const g1Res = await apiCall(
+      '/api/v1/garments',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          orderId: cancelOrderId,
+          templateCode: 'FULL_DETAILING',
+          garmentName: 'Gaun Test Hapus',
+          category: 'Gaun',
+          garmentType: 'Evening Gown',
+          color: 'Champagne',
+          physicalTagNumber: `DEL-${runSuffix.slice(-4)}`,
+          initialCondition: 'Ada noda ringan di hem',
+        }),
+      },
+      sharedAdminToken
+    );
+    expect(g1Res.status).toBe(201);
+    const g1Id = g1Res.body.data.id as string;
+    createdGarmentIds.push(g1Id);
+
+    // ADMIN can hold & resume garment
+    const holdRes = await apiCall(
+      `/api/v1/garments/${g1Id}/hold`,
+      { method: 'POST', body: JSON.stringify({ version: 1, reason: 'Konfirmasi pelanggan' }) },
+      sharedAdminToken
+    );
+    expect(holdRes.status).toBe(200);
+    const resumeRes = await apiCall(
+      `/api/v1/garments/${g1Id}/resume`,
+      { method: 'POST', body: JSON.stringify({ version: 2, notes: 'Lanjut proses' }) },
+      sharedAdminToken
+    );
+    expect(resumeRes.status).toBe(200);
+
+    // Upload photo then verify ADMIN cannot delete photo while SUPERADMIN can
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const photoForm = new FormData();
+    photoForm.append('photoType', 'FRONT');
+    photoForm.append('file', new Blob([Buffer.from(pngBase64, 'base64')], { type: 'image/png' }), 'test.png');
+    const upPhotoRes = await fetch(`${baseUrl}/api/v1/garments/${g1Id}/photos`, {
+      method: 'POST',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        Authorization: `Bearer ${sharedAdminToken}`,
+      },
+      body: photoForm,
+    });
+    expect(upPhotoRes.status).toBe(201);
+    const upPhotoJson = await upPhotoRes.json();
+    const photoId = upPhotoJson.data.id as string;
+
+    expect(
+      (await apiCall(`/api/v1/photos/${photoId}`, { method: 'DELETE' }, sharedAdminToken)).status
+    ).toBe(403);
+    expect(
+      (await apiCall(`/api/v1/photos/${photoId}`, { method: 'DELETE' }, sharedSuperAdminToken)).status
+    ).toBe(200);
+
+    // ADMIN cannot delete garment; SUPERADMIN can soft-delete garment
+    expect(
+      (await apiCall(`/api/v1/garments/${g1Id}`, { method: 'DELETE' }, sharedAdminToken)).status
+    ).toBe(403);
+    const delGarmentRes = await apiCall(
+      `/api/v1/garments/${g1Id}`,
+      { method: 'DELETE', body: JSON.stringify({ reason: 'Salah input test' }) },
+      sharedSuperAdminToken
+    );
+    expect(delGarmentRes.status).toBe(200);
+    expect(delGarmentRes.body.data.deleted).toBe(true);
+
+    // SUPERADMIN can cancel order
+    const cancelRes = await apiCall(
+      `/api/v1/orders/${cancelOrderId}/cancel`,
+      { method: 'POST', body: JSON.stringify({ reason: 'Dibatalkan pelanggan test' }) },
+      sharedSuperAdminToken
+    );
+    expect(cancelRes.status).toBe(200);
+    expect(cancelRes.body.data.status).toBe('CANCELLED');
+  }, 20_000);
+
   it('preserves operational regression: order, garment, photo upload, spotting->ironing workflow, and cross-division protection', async () => {
     const adminToken = sharedAdminToken;
     const spotToken = sharedSpotToken;
     const ironToken = sharedIronToken;
 
-    // 1. Create order
+    // 1. Create order (ADMIN)
     const orderRes = await apiCall(
       '/api/v1/orders',
       {

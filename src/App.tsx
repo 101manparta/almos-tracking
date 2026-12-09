@@ -32,6 +32,7 @@ import {
   normalizePublicRoute,
   normalizeRouteForRole,
 } from './lib/routing.ts';
+import { isManagementRole, isSuperAdminRole } from './shared/types.ts';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -102,11 +103,12 @@ function AuthenticatedWorkspace() {
     return <EmployeeLoginPage onSwitchToAdmin={() => navigate('/admin')} />;
   }
 
-  const isAdmin = user.role === 'ADMIN';
+  const isManagement = isManagementRole(user.role);
+  const isSuperAdmin = isSuperAdminRole(user.role);
   const currentPath = normalizeRouteForRole(rawPath, user.role);
 
   const renderPage = () => {
-    if (isAdmin) {
+    if (isManagement) {
       if (currentPath === '/admin/dashboard' || currentPath === '/dashboard') {
         return <AdminDashboardPage onNavigate={navigate} />;
       }
@@ -126,8 +128,12 @@ function AuthenticatedWorkspace() {
       if (currentPath === '/pengambilan') return <PickupPage onNavigate={navigate} />;
       if (currentPath === '/arsip') return <ArchivePage onNavigate={navigate} />;
       if (currentPath === '/laporan') return <ReportsPage />;
-      if (currentPath === '/pengguna') return <UsersPage />;
-      if (currentPath === '/pengaturan') return <SettingsPage />;
+      if (currentPath === '/pengguna') {
+        return isSuperAdmin ? <UsersPage /> : <AdminDashboardPage onNavigate={navigate} />;
+      }
+      if (currentPath === '/pengaturan') {
+        return isSuperAdmin ? <SettingsPage /> : <AdminDashboardPage onNavigate={navigate} />;
+      }
       return <AdminDashboardPage onNavigate={navigate} />;
     }
 

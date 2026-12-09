@@ -1,7 +1,23 @@
 import { and, count, eq, or } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
-import { roles, userSessions, users } from '../../db/schema.ts';
-import type { AuthUser, RoleCode } from '../../shared/types.ts';
+import {
+  auditLogs,
+  checklistItems,
+  checklists,
+  garmentPhotos,
+  garments,
+  garmentWorkflowStages,
+  handoverRecords,
+  issueReports,
+  orders,
+  pickupRecords,
+  roles,
+  systemSettings,
+  userSessions,
+  users,
+  workflowHistory,
+} from '../../db/schema.ts';
+import { isManagementRole, type AuthUser, type RoleCode } from '../../shared/types.ts';
 import { AppError } from '../errors/app-error.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import {
@@ -15,13 +31,57 @@ import { writeAuditLog } from './audit.service.ts';
 export type LoginPortal = 'ADMIN' | 'EMPLOYEE';
 export type EmployeeDivision = 'SPOTTING' | 'IRONING' | 'PACKING';
 
+const CORE_ROLE_SEEDS: Array<{ code: RoleCode; name: string; description: string }> = [
+  {
+    code: 'SUPERADMIN',
+    name: 'Super Admin',
+    description:
+      'Kendali penuh sistem, penghapusan/pembatalan data, manajemen pengguna & peran, dan pengaturan sistem',
+  },
+  {
+    code: 'ADMIN',
+    name: 'Administrator',
+    description:
+      'Akses operasional harian: pendaftaran pesanan/barang, pengambilan, arsip, dan laporan tanpa hak hapus atau ubah pengguna/pengaturan',
+  },
+  {
+    code: 'SPOTTING',
+    name: 'Staf Spotting',
+    description:
+      'Penanganan noda awal, inspeksi kondisi, pengisian checklist spotting, laporan kendala, dan serah terima ke divisi berikutnya',
+  },
+  {
+    code: 'IRONING',
+    name: 'Staf Ironing',
+    description:
+      'Proses setrika dan uap presisi, verifikasi identitas barang, pengisian checklist ironing, laporan kendala, dan serah terima',
+  },
+  {
+    code: 'PACKING',
+    name: 'Staf Packing',
+    description:
+      'Pemeriksaan akhir, pengemasan protektif, pengisian checklist packing, dan serah terima ke Admin untuk pengambilan',
+  },
+];
+
+let coreRolesEnsured = false;
+
+export async function ensureCoreRoles(): Promise<void> {
+  if (coreRolesEnsured) return;
+  await db
+    .insert(roles)
+    .values(CORE_ROLE_SEEDS)
+    .onConflictDoNothing({ target: roles.code });
+  coreRolesEnsured = true;
+}
+
 export function validateLoginPortalAccess(params: {
   actualRole: RoleCode;
   portal?: LoginPortal;
   selectedDivision?: EmployeeDivision;
 }) {
   if (params.portal === 'ADMIN') {
-    if (params.actualRole !== 'ADMIN') {
+    if (!isManagementRole(params.actualRole)) {
       throw new AppError(
         403,
         'ROLE_PORTAL_MISMATCH',
@@ -32,11 +92,11 @@ export function validateLoginPortalAccess(params: {
   }
 
   if (params.portal === 'EMPLOYEE') {
-    if (params.actualRole === 'ADMIN') {
+    if (isManagementRole(params.actualRole)) {
       throw new AppError(
         403,
         'ROLE_PORTAL_MISMATCH',
-        'Akun Administrator tidak dapat masuk melalui halaman Login Karyawan. Silakan masuk melalui Admin Portal (/admin).'
+        'Akun Administrator / Super Admin tidak dapat masuk melalui halaman Login Karyawan. Silakan masuk melalui Admin Portal (/admin).'
       );
     }
     if (!params.selectedDivision) {
@@ -66,11 +126,23 @@ export function validateLoginPortalAccess(params: {
 }
 
 async function getRoleByCode(roleCode: RoleCode) {
+  await ensureCoreRoles();
   const rows = await db.select().from(roles).where(eq(roles.code, roleCode)).limit(1);
   if (!rows.length) {
     throw new AppError(400, 'INVALID_ROLE', `Peran '${roleCode}' tidak ditemukan.`);
   }
   return rows[0];
+}
+
+async function countActiveUsersByRole(roleCode: RoleCode): Promise<number> {
+  await ensureCoreRoles();
+  const roleRows = await db.select({ id: roles.id }).from(roles).where(eq(roles.code, roleCode)).limit(1);
+  if (!roleRows.length) return 0;
+  const [{ total }] = await db
+    .select({ total: count() })
+    .from(users)
+    .where(and(eq(users.roleId, roleRows[0].id), eq(users.isActive, true)));
+  return Number(total);
 }
 
 async function createSessionForUser(userId: string, userAgent?: string) {
@@ -94,17 +166,15 @@ async function createSessionForUser(userId: string, userAgent?: string) {
 }
 
 export async function getSystemAuthStatus() {
-  const adminRole = await db.select().from(roles).where(eq(roles.code, 'ADMIN')).limit(1);
-  if (!adminRole.length) {
-    return { needsBootstrap: true };
-  }
-  const [{ total }] = await db
-    .select({ total: count() })
-    .from(users)
-    .where(and(eq(users.roleId, adminRole[0].id), eq(users.isActive, true)));
+  await ensureCoreRoles();
+  const [superadminCount, adminCount] = await Promise.all([
+    countActiveUsersByRole('SUPERADMIN'),
+    countActiveUsersByRole('ADMIN'),
+  ]);
 
   return {
-    needsBootstrap: Number(total) === 0,
+    needsBootstrap: superadminCount === 0 && adminCount === 0,
+    needsSuperAdminClaim: superadminCount === 0 && adminCount > 0,
   };
 }
 
@@ -121,11 +191,11 @@ export async function bootstrapFirstAdmin(params: {
     throw new AppError(
       409,
       'ADMIN_ALREADY_EXISTS',
-      'Akun Admin pertama sudah dibuat. Gunakan halaman masuk normal.'
+      'Akun manajemen pertama sudah dibuat. Gunakan halaman masuk normal.'
     );
   }
 
-  const adminRole = await getRoleByCode('ADMIN');
+  const superAdminRole = await getRoleByCode('SUPERADMIN');
   const passwordHash = await hashPassword(params.password);
   const normalizedUsername = params.username.trim().toLowerCase();
   const normalizedEmail = params.email.trim().toLowerCase();
@@ -143,7 +213,7 @@ export async function bootstrapFirstAdmin(params: {
     const [inserted] = await tx
       .insert(users)
       .values({
-        roleId: adminRole.id,
+        roleId: superAdminRole.id,
         fullName: params.fullName.trim(),
         username: normalizedUsername,
         email: normalizedEmail,
@@ -154,7 +224,7 @@ export async function bootstrapFirstAdmin(params: {
 
     await writeAuditLog(tx, {
       actorUserId: inserted.id,
-      action: 'FIRST_ADMIN_BOOTSTRAPPED',
+      action: 'FIRST_SUPERADMIN_BOOTSTRAPPED',
       entityType: 'USER',
       entityId: inserted.id,
       metadata: { email: normalizedEmail, username: normalizedUsername },
@@ -173,8 +243,96 @@ export async function bootstrapFirstAdmin(params: {
       fullName: created.fullName,
       username: created.username,
       email: created.email,
-      role: 'ADMIN',
-      roleName: adminRole.name,
+      role: 'SUPERADMIN',
+      roleName: superAdminRole.name,
+      isActive: created.isActive,
+    },
+    sessionToken: rawToken,
+  };
+}
+
+export async function claimFirstSuperAdmin(params: {
+  actorUserId: string;
+  fullName: string;
+  username: string;
+  email: string;
+  password: string;
+  ipAddress?: string;
+  userAgent?: string;
+}): Promise<{ user: AuthUser; sessionToken: string }> {
+  const actor = await getUserById(params.actorUserId);
+  if (!actor.isActive || actor.role !== 'ADMIN') {
+    throw new AppError(
+      403,
+      'FORBIDDEN',
+      'Hanya akun Administrator aktif yang dapat mengaktifkan Super Admin pertama.'
+    );
+  }
+
+  const existingSuperAdmins = await countActiveUsersByRole('SUPERADMIN');
+  if (existingSuperAdmins > 0) {
+    throw new AppError(
+      409,
+      'SUPERADMIN_ALREADY_EXISTS',
+      'Akun Super Admin sudah ada di sistem. Klaim satu kali telah dikunci permanen.'
+    );
+  }
+
+  const superAdminRole = await getRoleByCode('SUPERADMIN');
+  const normalizedUsername = params.username.trim().toLowerCase();
+  const normalizedEmail = params.email.trim().toLowerCase();
+
+  const existing = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(or(eq(users.username, normalizedUsername), eq(users.email, normalizedEmail)))
+    .limit(1);
+  if (existing.length) {
+    throw new AppError(409, 'USER_EXISTS', 'Username atau email sudah digunakan.');
+  }
+
+  const passwordHash = await hashPassword(params.password);
+
+  const created = await db.transaction(async (tx) => {
+    const [inserted] = await tx
+      .insert(users)
+      .values({
+        roleId: superAdminRole.id,
+        fullName: params.fullName.trim(),
+        username: normalizedUsername,
+        email: normalizedEmail,
+        passwordHash,
+        isActive: true,
+      })
+      .returning();
+
+    await writeAuditLog(tx, {
+      actorUserId: params.actorUserId,
+      action: 'FIRST_SUPERADMIN_CLAIMED',
+      entityType: 'USER',
+      entityId: inserted.id,
+      metadata: {
+        claimedByAdminId: params.actorUserId,
+        email: normalizedEmail,
+        username: normalizedUsername,
+      },
+      ipAddress: params.ipAddress,
+    });
+
+    return inserted;
+  });
+
+  const { rawToken } = await createSessionForUser(created.id, params.userAgent);
+
+  return {
+    user: {
+      id: created.id,
+      uid: created.uid,
+      fullName: created.fullName,
+      username: created.username,
+      email: created.email,
+      role: 'SUPERADMIN',
+      roleName: superAdminRole.name,
       isActive: created.isActive,
     },
     sessionToken: rawToken,
@@ -208,7 +366,7 @@ export async function loginWithPassword(params: {
 
   const { user, roleCode, roleName } = rows[0];
   if (!user.isActive) {
-    throw new AppError(403, 'ACCOUNT_DISABLED', 'Akun Anda telah dinonaktifkan oleh Admin.');
+    throw new AppError(403, 'ACCOUNT_DISABLED', 'Akun Anda telah dinonaktifkan oleh Super Admin.');
   }
 
   if (!user.passwordHash) {
@@ -313,7 +471,7 @@ export async function loginWithFirebaseToken(params: {
   if (existingRows.length) {
     const { user, roleCode, roleName } = existingRows[0];
     if (!user.isActive) {
-      throw new AppError(403, 'ACCOUNT_DISABLED', 'Akun Anda dinonaktifkan oleh Administrator.');
+      throw new AppError(403, 'ACCOUNT_DISABLED', 'Akun Anda dinonaktifkan oleh Super Admin.');
     }
 
     try {
@@ -375,34 +533,34 @@ export async function loginWithFirebaseToken(params: {
     };
   }
 
-  // Only allow first-run Google admin claim from Admin portal (never Employee portal)
+  // Only allow first-run Google claim from Admin portal (never Employee portal)
   if (params.portal === 'EMPLOYEE') {
     throw new AppError(
       403,
       'USER_NOT_INVITED',
-      'Akun Google Anda belum terdaftar sebagai karyawan. Hubungi Admin ALMOS untuk pendaftaran akun.'
+      'Akun Google Anda belum terdaftar sebagai karyawan. Hubungi Super Admin ALMOS untuk pendaftaran akun.'
     );
   }
 
-  // If no ADMIN exists in DB yet, bootstrap this Google user as first ADMIN
+  // If neither SUPERADMIN nor ADMIN exists in DB yet, bootstrap this Google user as first SUPERADMIN
   const status = await getSystemAuthStatus();
   if (!status.needsBootstrap) {
     throw new AppError(
       403,
       'USER_NOT_INVITED',
-      'Akun Google Anda belum terdaftar. Hubungi Admin ALMOS untuk menambahkan email Anda di Manajemen Pengguna.'
+      'Akun Google Anda belum terdaftar. Hubungi Super Admin ALMOS untuk menambahkan email Anda di Manajemen Pengguna.'
     );
   }
 
-  const adminRole = await getRoleByCode('ADMIN');
-  const baseUsername = email.split('@')[0].replace(/[^a-z0-9._-]/g, '') || 'admin';
+  const superAdminRole = await getRoleByCode('SUPERADMIN');
+  const baseUsername = email.split('@')[0].replace(/[^a-z0-9._-]/g, '') || 'superadmin';
 
   const created = await db.transaction(async (tx) => {
     const [inserted] = await tx
       .insert(users)
       .values({
         uid: decoded.uid,
-        roleId: adminRole.id,
+        roleId: superAdminRole.id,
         fullName: decoded.name?.trim() || baseUsername,
         username: baseUsername,
         email,
@@ -416,7 +574,7 @@ export async function loginWithFirebaseToken(params: {
 
     await writeAuditLog(tx, {
       actorUserId: inserted.id,
-      action: 'FIRST_ADMIN_BOOTSTRAPPED_GOOGLE',
+      action: 'FIRST_SUPERADMIN_BOOTSTRAPPED_GOOGLE',
       entityType: 'USER',
       entityId: inserted.id,
       metadata: { email },
@@ -435,8 +593,8 @@ export async function loginWithFirebaseToken(params: {
       fullName: created.fullName,
       username: created.username,
       email: created.email,
-      role: 'ADMIN',
-      roleName: adminRole.name,
+      role: 'SUPERADMIN',
+      roleName: superAdminRole.name,
       isActive: created.isActive,
     },
     sessionToken: rawToken,
@@ -462,6 +620,7 @@ export async function revokeSession(tokenHash?: string, actorUserId?: string, ip
 }
 
 export async function listUsers() {
+  await ensureCoreRoles();
   const rows = await db
     .select({
       id: users.id,
@@ -602,8 +761,12 @@ export async function updateStaffUser(params: {
   ipAddress?: string;
 }) {
   const existing = await db
-    .select()
+    .select({
+      user: users,
+      roleCode: roles.code,
+    })
     .from(users)
+    .innerJoin(roles, eq(users.roleId, roles.id))
     .where(eq(users.id, params.targetUserId))
     .limit(1);
 
@@ -611,8 +774,43 @@ export async function updateStaffUser(params: {
     throw new AppError(404, 'USER_NOT_FOUND', 'Pengguna tidak ditemukan.');
   }
 
+  const targetUser = existing[0].user;
+  const currentRole = existing[0].roleCode as RoleCode;
+
   if (params.targetUserId === params.actorUserId && params.isActive === false) {
     throw new AppError(400, 'CANNOT_DISABLE_SELF', 'Anda tidak dapat menonaktifkan akun Anda sendiri.');
+  }
+
+  if (
+    params.targetUserId === params.actorUserId &&
+    currentRole === 'SUPERADMIN' &&
+    params.role !== undefined &&
+    params.role !== 'SUPERADMIN'
+  ) {
+    throw new AppError(
+      400,
+      'CANNOT_DEMOTE_SELF',
+      'Anda tidak dapat menurunkan peran Super Admin milik Anda sendiri.'
+    );
+  }
+
+  const isDisablingSuperAdmin =
+    currentRole === 'SUPERADMIN' && targetUser.isActive && params.isActive === false;
+  const isDemotingSuperAdmin =
+    currentRole === 'SUPERADMIN' &&
+    targetUser.isActive &&
+    params.role !== undefined &&
+    params.role !== 'SUPERADMIN';
+
+  if (isDisablingSuperAdmin || isDemotingSuperAdmin) {
+    const activeSuperAdmins = await countActiveUsersByRole('SUPERADMIN');
+    if (activeSuperAdmins <= 1) {
+      throw new AppError(
+        409,
+        'LAST_SUPERADMIN_PROTECTED',
+        'Tidak dapat menonaktifkan atau menurunkan peran Super Admin terakhir yang aktif.'
+      );
+    }
   }
 
   const updates: Partial<typeof users.$inferInsert> = {
@@ -654,4 +852,145 @@ export async function updateStaffUser(params: {
   });
 
   return getUserById(params.targetUserId);
+}
+
+export async function deleteStaffUser(params: {
+  actorUserId: string;
+  targetUserId: string;
+  ipAddress?: string;
+}) {
+  if (params.targetUserId === params.actorUserId) {
+    throw new AppError(400, 'CANNOT_DELETE_SELF', 'Anda tidak dapat menghapus akun Anda sendiri.');
+  }
+
+  const existing = await db
+    .select({
+      user: users,
+      roleCode: roles.code,
+    })
+    .from(users)
+    .innerJoin(roles, eq(users.roleId, roles.id))
+    .where(eq(users.id, params.targetUserId))
+    .limit(1);
+
+  if (!existing.length) {
+    throw new AppError(404, 'USER_NOT_FOUND', 'Pengguna tidak ditemukan.');
+  }
+
+  const targetUser = existing[0].user;
+  const targetRole = existing[0].roleCode as RoleCode;
+
+  if (targetRole === 'SUPERADMIN' && targetUser.isActive) {
+    const activeSuperAdmins = await countActiveUsersByRole('SUPERADMIN');
+    if (activeSuperAdmins <= 1) {
+      throw new AppError(
+        409,
+        'LAST_SUPERADMIN_PROTECTED',
+        'Tidak dapat menghapus Super Admin terakhir yang aktif.'
+      );
+    }
+  }
+
+  const refs = await Promise.all([
+    db.select({ id: orders.id }).from(orders).where(eq(orders.createdBy, params.targetUserId)).limit(1),
+    db
+      .select({ id: garments.id })
+      .from(garments)
+      .where(
+        or(eq(garments.registeredBy, params.targetUserId), eq(garments.assignedStaffId, params.targetUserId))
+      )
+      .limit(1),
+    db
+      .select({ id: garmentWorkflowStages.id })
+      .from(garmentWorkflowStages)
+      .where(eq(garmentWorkflowStages.assignedTo, params.targetUserId))
+      .limit(1),
+    db
+      .select({ id: garmentPhotos.id })
+      .from(garmentPhotos)
+      .where(
+        or(
+          eq(garmentPhotos.uploadedBy, params.targetUserId),
+          eq(garmentPhotos.deletedBy, params.targetUserId)
+        )
+      )
+      .limit(1),
+    db
+      .select({ id: workflowHistory.id })
+      .from(workflowHistory)
+      .where(eq(workflowHistory.performedBy, params.targetUserId))
+      .limit(1),
+    db
+      .select({ id: checklists.id })
+      .from(checklists)
+      .where(eq(checklists.completedBy, params.targetUserId))
+      .limit(1),
+    db
+      .select({ id: checklistItems.id })
+      .from(checklistItems)
+      .where(eq(checklistItems.checkedBy, params.targetUserId))
+      .limit(1),
+    db
+      .select({ id: handoverRecords.id })
+      .from(handoverRecords)
+      .where(
+        or(
+          eq(handoverRecords.handedOverBy, params.targetUserId),
+          eq(handoverRecords.receivedBy, params.targetUserId)
+        )
+      )
+      .limit(1),
+    db
+      .select({ id: issueReports.id })
+      .from(issueReports)
+      .where(
+        or(
+          eq(issueReports.reportedBy, params.targetUserId),
+          eq(issueReports.resolvedBy, params.targetUserId)
+        )
+      )
+      .limit(1),
+    db
+      .select({ id: pickupRecords.id })
+      .from(pickupRecords)
+      .where(eq(pickupRecords.confirmedBy, params.targetUserId))
+      .limit(1),
+    db
+      .select({ id: auditLogs.id })
+      .from(auditLogs)
+      .where(eq(auditLogs.actorUserId, params.targetUserId))
+      .limit(1),
+    db
+      .select({ key: systemSettings.key })
+      .from(systemSettings)
+      .where(eq(systemSettings.updatedBy, params.targetUserId))
+      .limit(1),
+  ]);
+
+  if (refs.some((rows) => rows.length > 0)) {
+    throw new AppError(
+      409,
+      'USER_HAS_HISTORY',
+      'Akun ini memiliki riwayat operasional atau audit sehingga tidak dapat dihapus permanen. Gunakan tombol Nonaktifkan.'
+    );
+  }
+
+  await db.transaction(async (tx) => {
+    await tx.delete(users).where(eq(users.id, params.targetUserId));
+
+    await writeAuditLog(tx, {
+      actorUserId: params.actorUserId,
+      action: 'USER_DELETED',
+      entityType: 'USER',
+      entityId: params.targetUserId,
+      metadata: {
+        deletedUsername: targetUser.username,
+        deletedEmail: targetUser.email,
+        deletedRole: targetRole,
+      },
+      ipAddress: params.ipAddress,
+    });
+  });
+
+  return { deleted: true, id: params.targetUserId };
 }

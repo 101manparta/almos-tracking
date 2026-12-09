@@ -14,7 +14,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { apiFetch, ApiClientError } from '../../lib/api.ts';
 import { PHOTO_TYPE_LABELS } from '../../lib/labels.ts';
-import type { PhotoType } from '../../shared/types.ts';
+import { isSuperAdminRole, type PhotoType } from '../../shared/types.ts';
 
 interface GalleryItem {
   id: string;
@@ -33,7 +33,8 @@ interface GalleryItem {
 }
 
 export function PhotoGalleryPage({ onNavigate }: { onNavigate: (p: AppRoute) => void }) {
-  const { notify } = useAuth();
+  const { user, notify } = useAuth();
+  const isSuperAdmin = isSuperAdminRole(user?.role);
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const [photoType, setPhotoType] = useState('');
@@ -153,16 +154,18 @@ export function PhotoGalleryPage({ onNavigate }: { onNavigate: (p: AppRoute) => 
                     </button>
                     <p className="text-[11px] text-slate-500 truncate">{item.customerName}</p>
                   </div>
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => setDeleteId(item.id)}
-                      className="text-[11px] text-slate-400 hover:text-red-600 inline-flex items-center gap-1"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Hapus
-                    </button>
-                  </div>
+                  {isSuperAdmin && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setDeleteId(item.id)}
+                        className="text-[11px] text-slate-400 hover:text-red-600 inline-flex items-center gap-1"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Hapus
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             ))}

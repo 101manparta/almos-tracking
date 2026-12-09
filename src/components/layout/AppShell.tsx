@@ -24,6 +24,7 @@ import React, { useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { apiFetch } from '../../lib/api.ts';
 import { ROLE_LABELS } from '../../lib/labels.ts';
+import { isManagementRole, isSuperAdminRole } from '../../shared/types.ts';
 import { AuthorizedImage, StatusBadge } from '../ui/Primitives.tsx';
 
 export type AppRoute =
@@ -57,6 +58,7 @@ interface NavItem {
   label: string;
   path: AppRoute;
   icon: React.ReactNode;
+  superAdminOnly?: boolean;
 }
 
 const ADMIN_NAV: NavItem[] = [
@@ -69,8 +71,18 @@ const ADMIN_NAV: NavItem[] = [
   { label: 'Pengambilan', path: '/pengambilan', icon: <PackageCheck className="h-4 w-4" /> },
   { label: 'Arsip', path: '/arsip', icon: <Archive className="h-4 w-4" /> },
   { label: 'Laporan', path: '/laporan', icon: <BarChart3 className="h-4 w-4" /> },
-  { label: 'Manajemen Pengguna', path: '/pengguna', icon: <Users className="h-4 w-4" /> },
-  { label: 'Pengaturan', path: '/pengaturan', icon: <Settings className="h-4 w-4" /> },
+  {
+    label: 'Manajemen Pengguna',
+    path: '/pengguna',
+    icon: <Users className="h-4 w-4" />,
+    superAdminOnly: true,
+  },
+  {
+    label: 'Pengaturan',
+    path: '/pengaturan',
+    icon: <Settings className="h-4 w-4" />,
+    superAdminOnly: true,
+  },
 ];
 
 function getStaffNav(role?: string): NavItem[] {
@@ -104,8 +116,10 @@ export function AppShell({
   const [searchFocused, setSearchFocused] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
 
-  const isAdmin = user?.role === 'ADMIN';
-  const navItems = isAdmin ? ADMIN_NAV : getStaffNav(user?.role);
+  const isManagement = isManagementRole(user?.role);
+  const isSuperAdmin = isSuperAdminRole(user?.role);
+  const visibleAdminNav = ADMIN_NAV.filter((item) => !item.superAdminOnly || isSuperAdmin);
+  const navItems = isManagement ? visibleAdminNav : getStaffNav(user?.role);
 
   const { data: searchData } = useQuery({
     queryKey: ['global-search', searchTerm],
@@ -221,7 +235,7 @@ export function AppShell({
         {/* Top Header */}
         <header className="sticky top-0 z-20 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            {isAdmin && (
+            {isManagement && (
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
@@ -267,7 +281,7 @@ export function AppShell({
                         type="button"
                         onMouseDown={() => {
                           setSearchTerm('');
-                          onNavigate(isAdmin ? `/barang/${g.id}` : `/staff/barang/${g.id}`);
+                          onNavigate(isManagement ? `/barang/${g.id}` : `/staff/barang/${g.id}`);
                         }}
                         className="w-full flex items-center gap-3 p-2 rounded-xl hover:bg-[#EAF3FF]/60 text-left transition-colors"
                       >
@@ -335,7 +349,7 @@ export function AppShell({
                           onClick={() => {
                             setNotifOpen(false);
                             onNavigate(
-                              isAdmin ? `/barang/${iss.garmentId}` : `/staff/barang/${iss.garmentId}`
+                              isManagement ? `/barang/${iss.garmentId}` : `/staff/barang/${iss.garmentId}`
                             );
                           }}
                           className="w-full text-left p-2 rounded-xl bg-[#FFF3E4]/60 hover:bg-[#FFF3E4] transition-colors"
@@ -356,7 +370,15 @@ export function AppShell({
 
             <button
               type="button"
-              onClick={() => onNavigate(isAdmin ? '/pengaturan' : '/staff/profil')}
+              onClick={() =>
+                onNavigate(
+                  isSuperAdmin
+                    ? '/pengaturan'
+                    : isManagement
+                    ? '/admin/dashboard'
+                    : '/staff/profil'
+                )
+              }
               className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50"
             >
               <span className="h-6 w-6 rounded-lg bg-[#0756B8] text-white text-xs font-bold flex items-center justify-center">
@@ -370,13 +392,13 @@ export function AppShell({
         </header>
 
         {/* Page Viewport */}
-        <main className={`flex-1 p-4 sm:p-6 ${isAdmin ? 'pb-8' : 'pb-24 lg:pb-8'}`}>
+        <main className={`flex-1 p-4 sm:p-6 ${isManagement ? 'pb-8' : 'pb-24 lg:pb-8'}`}>
           <div className="mx-auto max-w-7xl">{children}</div>
         </main>
       </div>
 
       {/* Staff Mobile Bottom Navigation (15% Sticky Cap: 56px header + 64px bottom = 120px) */}
-      {!isAdmin && (
+      {!isManagement && (
         <nav
           aria-label="Navigasi Utama Staf"
           className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 items-center px-1"
@@ -403,7 +425,7 @@ export function AppShell({
       )}
 
       {/* Admin Mobile Drawer */}
-      {isAdmin && mobileMenuOpen && (
+      {isManagement && mobileMenuOpen && (
         <div className="lg:hidden fixed inset-0 z-50 flex">
           <div
             className="fixed inset-0 bg-[#12345A]/50 backdrop-blur-xs"
@@ -432,7 +454,7 @@ export function AppShell({
             </div>
 
             <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-              {ADMIN_NAV.map((item) => {
+              {visibleAdminNav.map((item) => {
                 const active = isActive(item.path);
                 return (
                   <button

@@ -32,13 +32,15 @@ import {
   ISSUE_TYPE_LABELS,
   PHOTO_TYPE_LABELS,
 } from '../../lib/labels.ts';
-import type {
-  Department,
-  GarmentStatus,
-  IssueSeverity,
-  IssueType,
-  PhotoType,
-  TagStatus,
+import {
+  isManagementRole,
+  isSuperAdminRole,
+  type Department,
+  type GarmentStatus,
+  type IssueSeverity,
+  type IssueType,
+  type PhotoType,
+  type TagStatus,
 } from '../../shared/types.ts';
 
 interface GarmentDetailData {
@@ -139,10 +141,12 @@ export function GarmentDetailPage({
 }) {
   const { user, notify } = useAuth();
   const queryClient = useQueryClient();
-  const isAdmin = user?.role === 'ADMIN';
+  const isManagement = isManagementRole(user?.role);
+  const isSuperAdmin = isSuperAdminRole(user?.role);
 
   const [lightboxPhoto, setLightboxPhoto] = useState<{ url: string; label: string } | null>(null);
   const [deletePhotoId, setDeletePhotoId] = useState<string | null>(null);
+  const [deleteGarmentOpen, setDeleteGarmentOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadType, setUploadType] = useState<PhotoType>('FRONT');
   const [uploadCaption, setUploadCaption] = useState('');
@@ -385,6 +389,23 @@ export function GarmentDetailPage({
     },
   });
 
+  const deleteGarmentMutation = useMutation({
+    mutationFn: async () => {
+      if (!garment) return;
+      return apiFetch(`/api/v1/garments/${garment.id}`, { method: 'DELETE' });
+    },
+    onSuccess: () => {
+      setDeleteGarmentOpen(false);
+      invalidateAll();
+      queryClient.invalidateQueries({ queryKey: ['order-detail'] });
+      notify('info', 'Barang berhasil dihapus secara lembut (tercatat di audit log).');
+      onNavigate('/barang');
+    },
+    onError: (err) => {
+      notify('error', err instanceof ApiClientError ? err.message : 'Gagal menghapus barang.');
+    },
+  });
+
   const updateTagMutation = useMutation({
     mutationFn: async () => {
       if (!garment) return;
@@ -417,7 +438,7 @@ export function GarmentDetailPage({
     );
   }
 
-  const isStaffOwnDept = !isAdmin && user?.role === garment.currentDepartment;
+  const isStaffOwnDept = !isManagement && user?.role === garment.currentDepartment;
   const canStart = isStaffOwnDept && garment.currentStatus === `WAITING_${user?.role}`;
   const isInProgressHere =
     isStaffOwnDept && garment.currentStatus === `${user?.role}_IN_PROGRESS`;
@@ -430,7 +451,7 @@ export function GarmentDetailPage({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
-          onClick={() => onNavigate(isAdmin ? '/barang' : '/staff/antrean')}
+          onClick={() => onNavigate(isManagement ? '/barang' : '/staff/antrean')}
           className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#12345A] hover:bg-slate-50 inline-flex items-center gap-1.5"
         >
           <ArrowLeft className="h-4 w-4" />
@@ -458,7 +479,7 @@ export function GarmentDetailPage({
             </button>
           )}
 
-          {isAdmin && garment.currentStatus === 'ON_HOLD' && (
+          {isManagement && garment.currentStatus === 'ON_HOLD' && (
             <button
               type="button"
               onClick={() => resumeMutation.mutate()}
@@ -470,7 +491,7 @@ export function GarmentDetailPage({
             </button>
           )}
 
-          {(isAdmin || isStaffOwnDept) &&
+          {(isManagement || isStaffOwnDept) &&
             garment.currentStatus !== 'ON_HOLD' &&
             garment.currentStatus !== 'READY_FOR_PICKUP' &&
             garment.currentStatus !== 'PICKED_UP' &&
@@ -484,6 +505,17 @@ export function GarmentDetailPage({
                 Tahan (On Hold)
               </button>
             )}
+
+          {isSuperAdmin && garment.currentStatus !== 'PICKED_UP' && (
+            <button
+              type="button"
+              onClick={() => setDeleteGarmentOpen(true)}
+              className="min-h-[42px] px-3.5 rounded-xl border border-red-300 bg-white text-xs font-semibold text-red-700 hover:bg-red-50 inline-flex items-center gap-1.5"
+            >
+              <Trash2 className="h-4 w-4" />
+              Hapus Barang
+            </button>
+          )}
         </div>
       </div>
 
@@ -496,7 +528,7 @@ export function GarmentDetailPage({
               <span className="text-slate-300">·</span>
               <button
                 type="button"
-                onClick={() => isAdmin && onNavigate(`/pesanan/${garment.orderId}`)}
+                onClick={() => isManagement && onNavigate(`/pesanan/${garment.orderId}`)}
                 className="font-mono text-slate-600 hover:text-[#0756B8]"
               >
                 {garment.orderCode}
@@ -541,7 +573,7 @@ export function GarmentDetailPage({
               )}
             </p>
           </div>
-          {isAdmin && garment.currentStatus !== 'PICKED_UP' && (
+          {isManagement && garment.currentStatus !== 'PICKED_UP' && (
             <button
               type="button"
               onClick={() => {
@@ -755,7 +787,7 @@ export function GarmentDetailPage({
                       {p.caption || p.uploadedByName}
                     </p>
                   </div>
-                  {isAdmin && (
+                  {isSuperAdmin && (
                     <button
                       type="button"
                       onClick={() => setDeletePhotoId(p.id)}
@@ -1190,6 +1222,17 @@ export function GarmentDetailPage({
         confirmLabel="Hapus Foto"
         danger
         isPending={deletePhotoMutation.isPending}
+      />
+
+      <ConfirmDialog
+        open={deleteGarmentOpen}
+        onClose={() => setDeleteGarmentOpen(false)}
+        onConfirm={() => deleteGarmentMutation.mutate()}
+        title="Hapus Data Barang"
+        message={`Barang ${garment.garmentName} (${garment.garmentCode}) akan dihapus secara lembut (soft delete) dan dicatat di log audit.`}
+        confirmLabel="Ya, Hapus Barang"
+        danger
+        isPending={deleteGarmentMutation.isPending}
       />
     </div>
   );

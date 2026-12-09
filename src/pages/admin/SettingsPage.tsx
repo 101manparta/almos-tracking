@@ -65,7 +65,7 @@ export function SettingsPage() {
       <div>
         <h1 className="text-2xl font-bold text-[#12345A]">Pengaturan Sistem</h1>
         <p className="text-sm text-slate-500">
-          Konfigurasi batas waktu target (SLA) per divisi dan kebijakan operasional ALMOS.
+          Khusus Super Admin: konfigurasi batas waktu target (SLA) per divisi dan kebijakan operasional ALMOS.
         </p>
       </div>
 

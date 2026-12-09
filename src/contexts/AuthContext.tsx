@@ -3,7 +3,7 @@ import { signInWithPopup, signOut } from 'firebase/auth';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { apiFetch, setInMemorySessionToken, setUnauthorizedHandler } from '../lib/api.ts';
 import { auth, googleAuthProvider } from '../lib/firebase.ts';
-import type { AuthUser, OperationalDepartment } from '../shared/types.ts';
+import { type AuthUser, isManagementRole, type OperationalDepartment } from '../shared/types.ts';
 
 export type LoginPortal = 'ADMIN' | 'EMPLOYEE';
 
@@ -17,6 +17,7 @@ interface AuthContextValue {
   user: AuthUser | null;
   isLoading: boolean;
   needsBootstrap: boolean;
+  needsSuperAdminClaim: boolean;
   loginWithPassword: (params: {
     identifier: string;
     password: string;
@@ -28,6 +29,12 @@ interface AuthContextValue {
     selectedDivision?: OperationalDepartment;
   }) => Promise<AuthUser>;
   bootstrapAdmin: (payload: {
+    fullName: string;
+    username: string;
+    email: string;
+    password: string;
+  }) => Promise<AuthUser>;
+  claimSuperAdmin: (payload: {
     fullName: string;
     username: string;
     email: string;
@@ -46,6 +53,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
+  const [needsSuperAdminClaim, setNeedsSuperAdminClaim] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const userRef = useRef<AuthUser | null>(null);
@@ -74,7 +82,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(null);
       queryClient.clear();
       if (previousRole) {
-        const targetLogin = previousRole === 'ADMIN' ? '/admin' : '/login';
+        const targetLogin = isManagementRole(previousRole) ? '/admin' : '/login';
         if (window.location.pathname !== targetLogin) {
           window.history.replaceState({}, '', targetLogin);
           window.dispatchEvent(new PopStateEvent('popstate'));
@@ -88,8 +96,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshAuth = useCallback(async () => {
     setIsLoading(true);
     try {
-      const statusRes = await apiFetch<{ needsBootstrap: boolean }>('/api/v1/auth/status');
+      const statusRes = await apiFetch<{
+        needsBootstrap: boolean;
+        needsSuperAdminClaim?: boolean;
+      }>('/api/v1/auth/status');
       setNeedsBootstrap(statusRes.data.needsBootstrap);
+      setNeedsSuperAdminClaim(Boolean(statusRes.data.needsSuperAdminClaim));
       try {
         const meRes = await apiFetch<AuthUser>('/api/v1/auth/me');
         setUser(meRes.data);
@@ -177,8 +189,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setInMemorySessionToken(res.data.sessionToken);
       setUser(res.data.user);
       setNeedsBootstrap(false);
+      setNeedsSuperAdminClaim(false);
       queryClient.clear();
-      notify('success', 'Akun Admin utama berhasil dibuat.');
+      notify('success', 'Akun Super Admin utama berhasil dibuat.');
+      return res.data.user;
+    },
+    [notify, queryClient]
+  );
+
+  const claimSuperAdmin = useCallback(
+    async (payload: {
+      fullName: string;
+      username: string;
+      email: string;
+      password: string;
+    }) => {
+      const res = await apiFetch<{ user: AuthUser; sessionToken: string }>(
+        '/api/v1/auth/claim-superadmin',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      );
+      setInMemorySessionToken(res.data.sessionToken);
+      setUser(res.data.user);
+      setNeedsSuperAdminClaim(false);
+      queryClient.clear();
+      notify('success', 'Akun Super Admin pertama berhasil diaktifkan.');
       return res.data.user;
     },
     [notify, queryClient]
@@ -199,7 +236,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setInMemorySessionToken(null);
     setUser(null);
     queryClient.clear();
-    const targetLogin = previousRole === 'ADMIN' ? '/admin' : '/login';
+    const targetLogin = isManagementRole(previousRole) ? '/admin' : '/login';
     if (window.location.pathname !== targetLogin) {
       window.history.pushState({}, '', targetLogin);
       window.dispatchEvent(new PopStateEvent('popstate'));
@@ -213,9 +250,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         isLoading,
         needsBootstrap,
+        needsSuperAdminClaim,
         loginWithPassword,
         loginWithGoogle,
         bootstrapAdmin,
+        claimSuperAdmin,
         logout,
         refreshAuth,
         toasts,

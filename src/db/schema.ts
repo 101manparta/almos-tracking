@@ -13,7 +13,7 @@ import {
 
 export const roles = pgTable('roles', {
   id: uuid('id').defaultRandom().primaryKey(),
-  code: text('code').notNull().unique(), // ADMIN | SPOTTING | IRONING | PACKING
+  code: text('code').notNull().unique(), // SUPERADMIN | ADMIN | SPOTTING | IRONING | PACKING
   name: text('name').notNull(),
   description: text('description'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),

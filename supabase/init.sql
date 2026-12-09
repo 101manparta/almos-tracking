@@ -464,7 +464,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS "uq_template_department" ON "workflow_template
 -- ============================================================================
 
 INSERT INTO "roles" ("code", "name", "description") VALUES
-  ('ADMIN', 'Administrator', 'Akses penuh sistem operasional, pendaftaran pesanan/barang, pengambilan, arsip, laporan, dan manajemen pengguna'),
+  ('SUPERADMIN', 'Super Admin', 'Kendali penuh sistem, penghapusan/pembatalan data, manajemen pengguna & peran, dan pengaturan sistem'),
+  ('ADMIN', 'Administrator', 'Akses operasional harian: pendaftaran pesanan/barang, pengambilan, arsip, dan laporan tanpa hak hapus atau ubah pengguna/pengaturan'),
   ('SPOTTING', 'Staf Spotting', 'Penanganan noda awal, inspeksi kondisi, pengisian checklist spotting, laporan kendala, dan serah terima ke divisi berikutnya'),
   ('IRONING', 'Staf Ironing', 'Proses setrika dan uap presisi, verifikasi identitas barang, pengisian checklist ironing, laporan kendala, dan serah terima'),
   ('PACKING', 'Staf Packing', 'Pemeriksaan akhir, pengemasan protektif, pengisian checklist packing, dan serah terima ke Admin untuk pengambilan')

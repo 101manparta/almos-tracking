@@ -147,8 +147,8 @@ export function AdminLoginPage({
             <div className="mt-5 rounded-xl bg-[#EAF3FF]/70 border border-[#0756B8]/15 px-3.5 py-2.5 flex items-start gap-2.5 text-left">
               <ShieldCheck className="h-4 w-4 text-[#0756B8] shrink-0 mt-0.5" />
               <p className="text-xs text-[#12345A]/85 leading-relaxed">
-                Khusus akun <span className="font-semibold">Administrator</span>. Seluruh akses
-                portal dan sesi diverifikasi oleh server.
+                Khusus akun <span className="font-semibold">Super Admin & Administrator</span>. Seluruh
+                akses portal dan hak hapus/kelola diverifikasi oleh server.
               </p>
             </div>
 
@@ -165,8 +165,8 @@ export function AdminLoginPage({
             {needsBootstrap ? (
               <div className="mt-5 space-y-4">
                 <div className="rounded-xl bg-[#FFF3E4] border border-[#F7941D]/30 p-3 text-xs text-[#92400E]">
-                  Belum ada akun Administrator di database. Buat akun Admin pertama untuk mulai
-                  menggunakan sistem ALMOS.
+                  Belum ada akun manajemen di database. Buat akun <span className="font-bold">Super Admin</span>{' '}
+                  pertama dengan kendali penuh untuk mulai menggunakan sistem ALMOS.
                 </div>
 
                 <button
@@ -176,7 +176,7 @@ export function AdminLoginPage({
                   className="w-full min-h-[46px] rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-sm font-semibold text-[#12345A] flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
                 >
                   <UserCheck className="h-4 w-4 text-[#0756B8]" />
-                  {googleLoading ? 'Menghubungkan Google...' : 'Klaim Admin dengan Google'}
+                  {googleLoading ? 'Menghubungkan Google...' : 'Klaim Super Admin dengan Google'}
                 </button>
 
                 <div className="flex items-center gap-3 text-xs text-slate-400">
@@ -285,7 +285,7 @@ export function AdminLoginPage({
                     )}
                     {bootstrapForm.formState.isSubmitting
                       ? 'Menyimpan Akun...'
-                      : 'Aktifkan Akun Admin'}
+                      : 'Aktifkan Akun Super Admin'}
                   </button>
                 </form>
               </div>
