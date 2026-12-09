@@ -10,7 +10,24 @@ import {
 } from '../../components/ui/Primitives.tsx';
 import { apiFetch } from '../../lib/api.ts';
 import { DEPARTMENT_LABELS } from '../../lib/labels.ts';
-import type { Department } from '../../shared/types.ts';
+import type { AlbumLineItem, Department } from '../../shared/types.ts';
+
+interface TrackingGarmentRow {
+  id: string;
+  garmentCode: string;
+  garmentName: string;
+  garmentType: string;
+  quantity?: number;
+  albumItems?: AlbumLineItem[];
+  brand: string | null;
+  color: string;
+  physicalTagNumber: string;
+  currentStatus: string;
+  currentDepartment: Department;
+  orderCode: string;
+  customerName: string;
+  thumbnailUrl: string | null;
+}
 
 export function TrackingPage({ onNavigate }: { onNavigate: (p: AppRoute) => void }) {
   const [query, setQuery] = useState('');
@@ -19,40 +36,12 @@ export function TrackingPage({ onNavigate }: { onNavigate: (p: AppRoute) => void
     queryKey: ['tracking-search', query],
     queryFn: async () => {
       if (query.trim().length < 2) {
-        const recent = await apiFetch<
-          Array<{
-            id: string;
-            garmentCode: string;
-            garmentName: string;
-            garmentType: string;
-            brand: string | null;
-            color: string;
-            physicalTagNumber: string;
-            currentStatus: string;
-            currentDepartment: Department;
-            orderCode: string;
-            customerName: string;
-            thumbnailUrl: string | null;
-          }>
-        >('/api/v1/garments?page=1&perPage=20');
+        const recent = await apiFetch<TrackingGarmentRow[]>('/api/v1/garments?page=1&perPage=20');
         return recent.data;
       }
-      const res = await apiFetch<{
-        garments: Array<{
-          id: string;
-          garmentCode: string;
-          garmentName: string;
-          garmentType: string;
-          brand: string | null;
-          color: string;
-          physicalTagNumber: string;
-          currentStatus: string;
-          currentDepartment: Department;
-          orderCode: string;
-          customerName: string;
-          thumbnailUrl: string | null;
-        }>;
-      }>(`/api/v1/search?q=${encodeURIComponent(query.trim())}`);
+      const res = await apiFetch<{ garments: TrackingGarmentRow[] }>(
+        `/api/v1/search?q=${encodeURIComponent(query.trim())}`
+      );
       return res.data.garments;
     },
   });
@@ -96,36 +85,48 @@ export function TrackingPage({ onNavigate }: { onNavigate: (p: AppRoute) => void
         />
       ) : (
         <div className="space-y-2.5">
-          {garments.map((g) => (
-            <button
-              key={g.id}
-              type="button"
-              onClick={() => onNavigate(`/barang/${g.id}`)}
-              className="w-full text-left rounded-2xl bg-white border border-slate-200/90 hover:border-[#0756B8]/40 p-3.5 shadow-xs hover:shadow-md transition-all flex items-center gap-3.5"
-            >
-              <div className="h-16 w-16 rounded-xl overflow-hidden bg-slate-100 shrink-0">
-                <AuthorizedImage src={g.thumbnailUrl} alt={g.garmentName} />
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-mono font-bold text-[#0756B8]">
-                    Tag: {g.physicalTagNumber}
-                  </span>
-                  <span className="text-slate-300">·</span>
-                  <span className="font-mono text-slate-500">{g.garmentCode}</span>
-                  <span className="text-slate-300">·</span>
-                  <span className="font-mono text-slate-500">{g.orderCode}</span>
+          {garments.map((g) => {
+            const qty = g.quantity ?? 1;
+            const breakdown =
+              g.albumItems && g.albumItems.length > 0
+                ? g.albumItems.map((i) => `${i.label} (${i.quantity})`).join(' · ')
+                : null;
+            return (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => onNavigate(`/barang/${g.id}`)}
+                className="w-full text-left rounded-2xl bg-white border border-slate-200/90 hover:border-[#0756B8]/40 p-3.5 shadow-xs hover:shadow-md transition-all flex items-center gap-3.5"
+              >
+                <div className="h-16 w-16 rounded-xl overflow-hidden bg-slate-100 shrink-0">
+                  <AuthorizedImage src={g.thumbnailUrl} alt={g.garmentName} />
                 </div>
-                <p className="mt-0.5 text-sm sm:text-base font-bold text-[#12345A] truncate">
-                  {g.garmentName}
-                </p>
-                <p className="text-xs text-slate-500 truncate">
-                  {g.customerName} · {DEPARTMENT_LABELS[g.currentDepartment]}
-                </p>
-              </div>
-              <StatusBadge status={g.currentStatus} />
-            </button>
-          ))}
+                <div className="flex-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-mono font-bold text-[#0756B8]">
+                      Tag: {g.physicalTagNumber}
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span className="font-mono font-bold text-[#12345A] tabular-nums">
+                      {qty} pcs
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span className="font-mono text-slate-500">{g.garmentCode}</span>
+                    <span className="text-slate-300">·</span>
+                    <span className="font-mono text-slate-500">{g.orderCode}</span>
+                  </div>
+                  <p className="mt-0.5 text-sm sm:text-base font-bold text-[#12345A] truncate">
+                    {g.garmentName}
+                  </p>
+                  <p className="text-xs text-slate-500 truncate">
+                    {g.customerName} · {DEPARTMENT_LABELS[g.currentDepartment]}
+                    {breakdown ? ` · ${breakdown}` : ''}
+                  </p>
+                </div>
+                <StatusBadge status={g.currentStatus} />
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

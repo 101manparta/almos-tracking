@@ -35,6 +35,7 @@ import {
 import {
   isManagementRole,
   isSuperAdminRole,
+  type AlbumLineItem,
   type Department,
   type GarmentStatus,
   type IssueSeverity,
@@ -54,6 +55,8 @@ interface GarmentDetailData {
   garmentName: string;
   category: string;
   garmentType: string;
+  quantity?: number;
+  albumItems?: AlbumLineItem[];
   brand: string | null;
   color: string;
   size: string | null;
@@ -80,6 +83,8 @@ interface GarmentDetailData {
   photos: Array<{
     id: string;
     photoType: PhotoType;
+    albumSlotKey?: string | null;
+    albumSlotLabel?: string | null;
     caption: string | null;
     uploadedByName: string;
     createdAt: string;
@@ -149,8 +154,9 @@ export function GarmentDetailPage({
   const [deleteGarmentOpen, setDeleteGarmentOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadType, setUploadType] = useState<PhotoType>('FRONT');
+  const [uploadSlotKey, setUploadSlotKey] = useState('');
   const [uploadCaption, setUploadCaption] = useState('');
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadFiles, setUploadFiles] = useState<File[]>([]);
 
   const [startMethod, setStartMethod] = useState<'PHYSICAL_TAG' | 'PHOTO_AND_DETAILS_BACKUP'>(
     'PHYSICAL_TAG'
@@ -351,24 +357,40 @@ export function GarmentDetailPage({
 
   const uploadPhotoMutation = useMutation({
     mutationFn: async () => {
-      if (!garment || !uploadFile) return;
-      const { originalBlob, thumbnailBlob } = await prepareCompressedImageAndThumb(uploadFile);
-      const fd = new FormData();
-      fd.append('file', originalBlob, uploadFile.name);
-      fd.append('thumbnail', thumbnailBlob, `thumb_${uploadFile.name}.webp`);
-      fd.append('photoType', uploadType);
-      if (uploadCaption) fd.append('caption', uploadCaption);
-      return apiFetch(`/api/v1/garments/${garment.id}/photos`, {
-        method: 'POST',
-        body: fd,
-      });
+      if (!garment || !uploadFiles.length) return;
+      const items = garment.albumItems ?? [];
+      const matchedIdx = items.findIndex((i) => i.slotKey === uploadSlotKey);
+      const matchedSlot = matchedIdx !== -1 ? items[matchedIdx] : null;
+      const resolvedSlotLabel = matchedSlot
+        ? `Kolom ${matchedIdx + 1} · ${matchedSlot.label} (${matchedSlot.quantity} pcs)`
+        : null;
+
+      for (const file of uploadFiles) {
+        const { originalBlob, thumbnailBlob } = await prepareCompressedImageAndThumb(file);
+        const fd = new FormData();
+        fd.append('file', originalBlob, file.name);
+        fd.append('thumbnail', thumbnailBlob, `thumb_${file.name}.webp`);
+        fd.append('photoType', uploadType);
+        if (matchedSlot) {
+          fd.append('albumSlotKey', matchedSlot.slotKey);
+          if (resolvedSlotLabel) fd.append('albumSlotLabel', resolvedSlotLabel);
+        }
+        if (uploadCaption.trim()) fd.append('caption', uploadCaption.trim());
+        await apiFetch(`/api/v1/garments/${garment.id}/photos`, {
+          method: 'POST',
+          body: fd,
+        });
+      }
     },
     onSuccess: () => {
+      const count = uploadFiles.length;
       setUploadOpen(false);
-      setUploadFile(null);
+      setUploadFiles([]);
       setUploadCaption('');
       invalidateAll();
-      notify('success', 'Foto referensi berhasil diunggah.');
+      queryClient.invalidateQueries({ queryKey: ['photo-albums'] });
+      queryClient.invalidateQueries({ queryKey: ['photo-gallery'] });
+      notify('success', `${count} foto referensi berhasil diunggah.`);
     },
     onError: (err) => {
       notify('error', err instanceof ApiClientError ? err.message : 'Gagal mengunggah foto.');
@@ -461,7 +483,10 @@ export function GarmentDetailPage({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setUploadOpen(true)}
+            onClick={() => {
+              setUploadSlotKey(garment.albumItems?.[0]?.slotKey || '');
+              setUploadOpen(true);
+            }}
             className="min-h-[42px] px-3.5 rounded-xl border border-[#0756B8]/30 bg-[#EAF3FF] text-xs font-semibold text-[#0756B8] hover:bg-[#dbeafe] inline-flex items-center gap-1.5"
           >
             <Camera className="h-4 w-4" />
@@ -535,6 +560,10 @@ export function GarmentDetailPage({
               </button>
               <span className="text-slate-300">·</span>
               <span className="font-semibold text-[#12345A]">{garment.customerName}</span>
+              <span className="text-slate-300">·</span>
+              <span className="font-mono font-bold text-[#0756B8] tabular-nums">
+                Total {garment.quantity ?? 1} pcs
+              </span>
             </div>
             <h1 className="mt-1.5 text-xl sm:text-2xl font-bold text-[#12345A]">
               {garment.garmentName}
@@ -614,6 +643,45 @@ export function GarmentDetailPage({
             </p>
           </div>
         </div>
+
+        {garment.albumItems && garment.albumItems.length > 0 && (
+          <div className="mt-4 pt-4 border-t border-slate-100">
+            <div className="flex items-center justify-between mb-2.5">
+              <p className="text-xs font-bold text-[#12345A]">
+                Rincian Isi Album ({garment.albumItems.length} kolom · {garment.quantity ?? 1} pcs)
+              </p>
+            </div>
+            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden bg-[#F8FAFD]">
+              {garment.albumItems.map((item, idx) => (
+                <div
+                  key={item.slotKey}
+                  className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-mono font-bold text-[#0756B8]">Kolom {idx + 1}</span>
+                    <span className="text-slate-300">·</span>
+                    <span className="font-semibold text-[#12345A]">{item.label}</span>
+                    {item.color && (
+                      <>
+                        <span className="text-slate-300">·</span>
+                        <span className="text-slate-500">{item.color}</span>
+                      </>
+                    )}
+                    {item.notes && (
+                      <>
+                        <span className="text-slate-300">·</span>
+                        <span className="text-slate-500">{item.notes}</span>
+                      </>
+                    )}
+                  </div>
+                  <span className="font-mono font-bold text-[#12345A] tabular-nums">
+                    {item.quantity} pcs
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Staff Operational Workstation Panel */}
@@ -741,21 +809,173 @@ export function GarmentDetailPage({
         </div>
       )}
 
-      {/* Reference Photos */}
-      <div className="rounded-2xl bg-white border border-slate-200/90 p-5 shadow-xs">
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-base font-bold text-[#12345A]">
-            Foto Referensi ({garment.photos.length})
-          </h2>
+      {/* Reference Photos — Column-Grouped Album */}
+      <div className="rounded-2xl bg-white border border-slate-200/90 p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-[#12345A]">
+              Album Foto Referensi ({garment.photos.length})
+            </h2>
+            <p className="text-xs text-slate-500">
+              Foto tersusun per kolom jenis pakaian di dalam satu album Tag{' '}
+              <span className="font-mono font-semibold">{garment.physicalTagNumber}</span>.
+            </p>
+          </div>
           <button
             type="button"
-            onClick={() => setUploadOpen(true)}
+            onClick={() => {
+              setUploadSlotKey(garment.albumItems?.[0]?.slotKey || '');
+              setUploadOpen(true);
+            }}
             className="text-xs font-semibold text-[#0756B8] hover:underline"
           >
             + Unggah Foto Baru
           </button>
         </div>
-        {garment.photos.length === 0 ? (
+
+        {garment.albumItems && garment.albumItems.length > 0 ? (
+          <div className="space-y-4">
+            {garment.albumItems.map((slot, idx) => {
+              const slotPhotos = garment.photos.filter((p) => p.albumSlotKey === slot.slotKey);
+              return (
+                <div
+                  key={slot.slotKey}
+                  className="rounded-xl border border-slate-200 bg-[#F8FAFD] p-3.5 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="font-mono font-bold text-[#0756B8]">Kolom {idx + 1}</span>
+                      <span className="text-slate-300">·</span>
+                      <span className="font-bold text-[#12345A]">{slot.label}</span>
+                      <span className="text-slate-300">·</span>
+                      <span className="font-mono text-slate-600 tabular-nums">
+                        {slot.quantity} pcs
+                      </span>
+                      <span className="text-slate-300">·</span>
+                      <span className="text-slate-500">{slotPhotos.length} foto</span>
+                    </div>
+                    {garment.currentStatus !== 'PICKED_UP' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUploadSlotKey(slot.slotKey);
+                          setUploadOpen(true);
+                        }}
+                        className="text-xs font-semibold text-[#0756B8] hover:underline"
+                      >
+                        + Foto Kolom {idx + 1}
+                      </button>
+                    )}
+                  </div>
+
+                  {slotPhotos.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      Belum ada foto untuk Kolom {idx + 1} ({slot.label}).
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                      {slotPhotos.map((p) => (
+                        <div
+                          key={p.id}
+                          className="rounded-xl border border-slate-200 overflow-hidden bg-white flex flex-col"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLightboxPhoto({
+                                url: p.originalUrl,
+                                label: `Kolom ${idx + 1} (${slot.label}) — ${PHOTO_TYPE_LABELS[p.photoType]}${p.caption ? ` · ${p.caption}` : ''}`,
+                              })
+                            }
+                            className="aspect-[4/3] w-full overflow-hidden bg-slate-100"
+                          >
+                            <AuthorizedImage src={p.thumbnailUrl} alt={slot.label} />
+                          </button>
+                          <div className="p-2 flex items-center justify-between gap-1.5 text-xs">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-[#12345A] truncate">
+                                {PHOTO_TYPE_LABELS[p.photoType]}
+                              </p>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {p.caption || p.uploadedByName}
+                              </p>
+                            </div>
+                            {isSuperAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => setDeletePhotoId(p.id)}
+                                aria-label="Hapus foto"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 shrink-0"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {(() => {
+              const knownKeys = new Set(garment.albumItems.map((s) => s.slotKey));
+              const extraPhotos = garment.photos.filter(
+                (p) => !p.albumSlotKey || !knownKeys.has(p.albumSlotKey)
+              );
+              if (!extraPhotos.length) return null;
+              return (
+                <div className="rounded-xl border border-slate-200 bg-[#F8FAFD] p-3.5 space-y-3">
+                  <p className="text-xs font-bold text-[#12345A]">
+                    Foto Tambahan / Umum ({extraPhotos.length})
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                    {extraPhotos.map((p) => (
+                      <div
+                        key={p.id}
+                        className="rounded-xl border border-slate-200 overflow-hidden bg-white flex flex-col"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLightboxPhoto({
+                              url: p.originalUrl,
+                              label: `${PHOTO_TYPE_LABELS[p.photoType]}${p.caption ? ` — ${p.caption}` : ''}`,
+                            })
+                          }
+                          className="aspect-[4/3] w-full overflow-hidden bg-slate-100"
+                        >
+                          <AuthorizedImage src={p.thumbnailUrl} alt={PHOTO_TYPE_LABELS[p.photoType]} />
+                        </button>
+                        <div className="p-2 flex items-center justify-between gap-1.5 text-xs">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#12345A] truncate">
+                              {PHOTO_TYPE_LABELS[p.photoType]}
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {p.caption || p.uploadedByName}
+                            </p>
+                          </div>
+                          {isSuperAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setDeletePhotoId(p.id)}
+                              aria-label="Hapus foto"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 shrink-0"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        ) : garment.photos.length === 0 ? (
           <p className="text-sm text-slate-500 py-4">
             Belum ada foto referensi yang diunggah untuk barang ini.
           </p>
@@ -1088,11 +1308,34 @@ export function GarmentDetailPage({
       {/* Upload Photo Modal */}
       <Modal
         open={uploadOpen}
-        onClose={() => setUploadOpen(false)}
-        title="Unggah Foto Referensi"
+        onClose={() => {
+          setUploadOpen(false);
+          setUploadFiles([]);
+        }}
+        title="Unggah Foto Referensi Album"
+        subtitle="Bisa memilih lebih dari 1 foto sekaligus untuk dimasukkan ke kolom album."
         maxWidth="max-w-md"
       >
         <div className="space-y-3.5">
+          {garment.albumItems && garment.albumItems.length > 0 && (
+            <div>
+              <label className="block text-xs font-semibold text-[#12345A] mb-1">
+                Masukkan ke Kolom Album
+              </label>
+              <select
+                value={uploadSlotKey}
+                onChange={(e) => setUploadSlotKey(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm bg-white"
+              >
+                <option value="">Foto Umum / Tambahan</option>
+                {garment.albumItems.map((slot, idx) => (
+                  <option key={slot.slotKey} value={slot.slotKey}>
+                    Kolom {idx + 1} · {slot.label} ({slot.quantity} pcs)
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label className="block text-xs font-semibold text-[#12345A] mb-1">Kategori Foto</label>
             <select
@@ -1108,13 +1351,21 @@ export function GarmentDetailPage({
             </select>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#12345A] mb-1">Pilih Gambar *</label>
+            <label className="block text-xs font-semibold text-[#12345A] mb-1">
+              Pilih Gambar (Bisa Banyak) *
+            </label>
             <input
               type="file"
               accept="image/jpeg,image/png,image/webp"
-              onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+              multiple
+              onChange={(e) => setUploadFiles(Array.from(e.target.files || []))}
               className="w-full text-xs file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-[#EAF3FF] file:text-[#0756B8] file:font-semibold"
             />
+            {uploadFiles.length > 0 && (
+              <p className="mt-1 text-[11px] text-[#0756B8] font-semibold">
+                {uploadFiles.length} foto dipilih
+              </p>
+            )}
           </div>
           <div>
             <label className="block text-xs font-semibold text-[#12345A] mb-1">Keterangan</label>
@@ -1128,18 +1379,23 @@ export function GarmentDetailPage({
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setUploadOpen(false)}
+              onClick={() => {
+                setUploadOpen(false);
+                setUploadFiles([]);
+              }}
               className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-sm font-semibold"
             >
               Batal
             </button>
             <button
               type="button"
-              disabled={!uploadFile || uploadPhotoMutation.isPending}
+              disabled={!uploadFiles.length || uploadPhotoMutation.isPending}
               onClick={() => uploadPhotoMutation.mutate()}
               className="min-h-[44px] px-4 rounded-xl bg-[#0756B8] text-white text-sm font-semibold disabled:opacity-50"
             >
-              {uploadPhotoMutation.isPending ? 'Mengunggah...' : 'Unggah Foto'}
+              {uploadPhotoMutation.isPending
+                ? 'Mengunggah...'
+                : `Unggah${uploadFiles.length > 1 ? ` (${uploadFiles.length})` : ''}`}
             </button>
           </div>
         </div>

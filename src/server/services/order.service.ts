@@ -1,6 +1,7 @@
-import { and, count, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
+  garmentPhotos,
   garments,
   orders,
   pickupRecords,
@@ -9,6 +10,7 @@ import {
 import type { OrderCategory, OrderStatus } from '../../shared/types.ts';
 import { AppError } from '../errors/app-error.ts';
 import { writeAuditLog } from './audit.service.ts';
+import { ensureAlbumSchema } from './garment.service.ts';
 
 async function generateOrderCode(): Promise<string> {
   const now = new Date();
@@ -81,6 +83,7 @@ export async function listOrders(params: {
   status?: OrderStatus | 'ALL_ACTIVE';
   category?: OrderCategory;
 }) {
+  await ensureAlbumSchema();
   const offset = (params.page - 1) * params.perPage;
   const filters = [];
 
@@ -128,7 +131,7 @@ export async function listOrders(params: {
   const orderIds = rows.map((r) => r.order.id);
   const garmentStatsMap = new Map<
     string,
-    { total: number; ready: number; onHold: number; pickedUp: number }
+    { total: number; ready: number; onHold: number; pickedUp: number; totalPieces: number; readyPieces: number }
   >();
 
   if (orderIds.length) {
@@ -139,6 +142,8 @@ export async function listOrders(params: {
         ready: sql<number>`count(*) filter (where ${garments.currentStatus} = 'READY_FOR_PICKUP')::int`,
         onHold: sql<number>`count(*) filter (where ${garments.currentStatus} = 'ON_HOLD')::int`,
         pickedUp: sql<number>`count(*) filter (where ${garments.currentStatus} = 'PICKED_UP')::int`,
+        totalPieces: sql<number>`coalesce(sum(${garments.quantity}), 0)::int`,
+        readyPieces: sql<number>`coalesce(sum(${garments.quantity}) filter (where ${garments.currentStatus} = 'READY_FOR_PICKUP'), 0)::int`,
       })
       .from(garments)
       .where(and(inArray(garments.orderId, orderIds), isNull(garments.deletedAt)))
@@ -150,6 +155,8 @@ export async function listOrders(params: {
         ready: Number(s.ready),
         onHold: Number(s.onHold),
         pickedUp: Number(s.pickedUp),
+        totalPieces: Number(s.totalPieces),
+        readyPieces: Number(s.readyPieces),
       });
     }
   }
@@ -160,6 +167,8 @@ export async function listOrders(params: {
       ready: 0,
       onHold: 0,
       pickedUp: 0,
+      totalPieces: 0,
+      readyPieces: 0,
     };
     return {
       ...r.order,
@@ -168,6 +177,8 @@ export async function listOrders(params: {
       readyCount: stats.ready,
       onHoldCount: stats.onHold,
       pickedUpCount: stats.pickedUp,
+      totalPieces: stats.totalPieces,
+      readyPieces: stats.readyPieces,
       isPickupEligible:
         r.order.status !== 'ARCHIVED' &&
         r.order.status !== 'CANCELLED' &&
@@ -188,6 +199,7 @@ export async function listOrders(params: {
 }
 
 export async function getOrderById(orderId: string) {
+  await ensureAlbumSchema();
   const rows = await db
     .select({
       order: orders,
@@ -208,6 +220,36 @@ export async function getOrderById(orderId: string) {
     .where(and(eq(garments.orderId, orderId), isNull(garments.deletedAt)))
     .orderBy(garments.createdAt);
 
+  const garmentIds = childGarments.map((g) => g.id);
+  const thumbMap = new Map<string, string>();
+  const previewMap = new Map<string, string[]>();
+  const photoCountMap = new Map<string, number>();
+
+  if (garmentIds.length) {
+    const photos = await db
+      .select({
+        id: garmentPhotos.id,
+        garmentId: garmentPhotos.garmentId,
+        photoType: garmentPhotos.photoType,
+      })
+      .from(garmentPhotos)
+      .where(and(inArray(garmentPhotos.garmentId, garmentIds), isNull(garmentPhotos.deletedAt)))
+      .orderBy(asc(garmentPhotos.createdAt));
+
+    for (const p of photos) {
+      const thumbUrl = `/api/v1/photos/${p.id}/file?variant=thumb`;
+      photoCountMap.set(p.garmentId, (photoCountMap.get(p.garmentId) ?? 0) + 1);
+      if (!thumbMap.has(p.garmentId) || p.photoType === 'FRONT') {
+        thumbMap.set(p.garmentId, thumbUrl);
+      }
+      const list = previewMap.get(p.garmentId) ?? [];
+      if (list.length < 4) {
+        list.push(thumbUrl);
+        previewMap.set(p.garmentId, list);
+      }
+    }
+  }
+
   const pickup = await db
     .select({
       record: pickupRecords,
@@ -220,14 +262,25 @@ export async function getOrderById(orderId: string) {
 
   const readyCount = childGarments.filter((g) => g.currentStatus === 'READY_FOR_PICKUP').length;
   const onHoldCount = childGarments.filter((g) => g.currentStatus === 'ON_HOLD').length;
+  const totalPieces = childGarments.reduce((sum, g) => sum + (g.quantity || 1), 0);
+  const readyPieces = childGarments
+    .filter((g) => g.currentStatus === 'READY_FOR_PICKUP')
+    .reduce((sum, g) => sum + (g.quantity || 1), 0);
 
   return {
     ...rows[0].order,
     creatorName: rows[0].creatorName,
-    garments: childGarments,
+    garments: childGarments.map((g) => ({
+      ...g,
+      thumbnailUrl: thumbMap.get(g.id) ?? null,
+      previewThumbnails: previewMap.get(g.id) ?? [],
+      photoCount: photoCountMap.get(g.id) ?? 0,
+    })),
     garmentCount: childGarments.length,
     readyCount,
     onHoldCount,
+    totalPieces,
+    readyPieces,
     isPickupEligible:
       rows[0].order.status !== 'ARCHIVED' &&
       rows[0].order.status !== 'CANCELLED' &&

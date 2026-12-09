@@ -80,3 +80,12 @@ export interface ApiErrorResponse {
     details?: Record<string, unknown>;
   };
 }
+
+export interface AlbumLineItem {
+  slotKey: string;
+  label: string;
+  quantity: number;
+  color?: string | null;
+  notes?: string | null;
+}
+

@@ -24,6 +24,8 @@ interface PickupOrderItem {
   garmentCount: number;
   readyCount: number;
   onHoldCount: number;
+  totalPieces?: number;
+  readyPieces?: number;
   isPickupEligible: boolean;
   createdAt: string;
 }
@@ -133,7 +135,8 @@ export function PickupPage({ onNavigate }: { onNavigate: (p: AppRoute) => void }
                   </p>
                   <p className="mt-2 text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
                     <CheckCircle2 className="h-4 w-4" />
-                    Seluruh {o.garmentCount} barang siap diserahkan
+                    Seluruh {o.totalPieces ?? o.garmentCount} pcs ({o.garmentCount} album) siap
+                    diserahkan
                   </p>
                 </div>
 
@@ -186,11 +189,11 @@ export function PickupPage({ onNavigate }: { onNavigate: (p: AppRoute) => void }
                 </div>
                 <div className="text-right">
                   <p className="font-mono text-xs font-bold text-[#12345A] tabular-nums">
-                    {o.readyCount} / {o.garmentCount} barang siap
+                    {o.readyPieces ?? o.readyCount} / {o.totalPieces ?? o.garmentCount} pcs siap
                   </p>
                   {o.onHoldCount > 0 && (
                     <p className="text-[11px] font-semibold text-red-600">
-                      {o.onHoldCount} barang ditahan
+                      {o.onHoldCount} album ditahan
                     </p>
                   )}
                 </div>
@@ -206,7 +209,7 @@ export function PickupPage({ onNavigate }: { onNavigate: (p: AppRoute) => void }
         title="Konfirmasi Pengambilan & Arsip"
         subtitle={
           selectedOrder
-            ? `${selectedOrder.orderCode} — ${selectedOrder.customerName} (${selectedOrder.garmentCount} barang)`
+            ? `${selectedOrder.orderCode} — ${selectedOrder.customerName} (${selectedOrder.totalPieces ?? selectedOrder.garmentCount} pcs · ${selectedOrder.garmentCount} album)`
             : undefined
         }
       >

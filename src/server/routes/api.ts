@@ -29,6 +29,7 @@ import {
   getGarmentHistory,
   getPhotoMetadata,
   listGarments,
+  listPhotoAlbums,
   listPhotosGallery,
   listWorkflowTemplates,
   registerGarment,
@@ -140,8 +141,9 @@ export function createApiV1Router(): Router {
         '/api/v1/garments': { get: { summary: 'List garments' }, post: { summary: 'Register garment (Super Admin / Admin)' } },
         '/api/v1/garments/{id}': { get: { summary: 'Garment details' }, patch: { summary: 'Update descriptive fields (Super Admin / Admin)' }, delete: { summary: 'Soft-delete garment (Super Admin)' } },
         '/api/v1/garments/{id}/history': { get: { summary: 'Garment workflow timeline & handovers' } },
-        '/api/v1/garments/{id}/photos': { post: { summary: 'Upload garment photo' } },
+        '/api/v1/garments/{id}/photos': { post: { summary: 'Upload garment photo (supports album slot metadata)' } },
         '/api/v1/photos': { get: { summary: 'Paginated photo gallery' } },
+        '/api/v1/photos/albums': { get: { summary: 'Paginated photo gallery grouped per album' } },
         '/api/v1/photos/{id}/file': { get: { summary: 'Authenticated private photo stream' } },
         '/api/v1/photos/{id}': { delete: { summary: 'Soft-delete photo with audit log (Super Admin)' } },
         '/api/v1/garments/{id}/start': { post: { summary: 'Start assigned department stage' } },
@@ -595,6 +597,13 @@ export function createApiV1Router(): Router {
     requireAuth,
     requireRole('SUPERADMIN', 'ADMIN'),
     asyncHandler(async (req: AuthRequest, res) => {
+      const albumItemSchema = z.object({
+        slotKey: z.string().min(1).max(64),
+        label: z.string().min(1).max(120),
+        quantity: z.number().int().min(1).max(999),
+        color: z.string().max(64).nullable().optional(),
+        notes: z.string().max(240).nullable().optional(),
+      });
       const body = parseBody(
         z.object({
           orderId: z.string().regex(UUID_REGEX, 'ID pesanan tidak valid'),
@@ -602,8 +611,10 @@ export function createApiV1Router(): Router {
           garmentName: z.string().min(2).max(160),
           category: z.string().min(2).max(80),
           garmentType: z.string().min(2).max(80),
+          quantity: z.number().int().min(1).max(9999).optional(),
+          albumItems: z.array(albumItemSchema).max(30).optional(),
           brand: z.string().max(80).nullable().optional(),
-          color: z.string().min(2).max(64),
+          color: z.string().min(1).max(64),
           size: z.string().max(32).nullable().optional(),
           physicalTagNumber: z.string().min(1, 'Nomor tag fisik wajib diisi').max(64),
           distinctiveFeatures: z.string().max(500).nullable().optional(),
@@ -689,14 +700,23 @@ export function createApiV1Router(): Router {
           'Perubahan status barang tidak diperbolehkan melalui PATCH. Gunakan endpoint workflow resmi.'
         );
       }
+      const albumItemSchema = z.object({
+        slotKey: z.string().min(1).max(64),
+        label: z.string().min(1).max(120),
+        quantity: z.number().int().min(1).max(999),
+        color: z.string().max(64).nullable().optional(),
+        notes: z.string().max(240).nullable().optional(),
+      });
       const body = parseBody(
         z.object({
           version: z.number().int().min(1),
           garmentName: z.string().min(2).max(160).optional(),
           category: z.string().min(2).max(80).optional(),
           garmentType: z.string().min(2).max(80).optional(),
+          quantity: z.number().int().min(1).max(9999).optional(),
+          albumItems: z.array(albumItemSchema).max(30).optional(),
           brand: z.string().max(80).nullable().optional(),
-          color: z.string().min(2).max(64).optional(),
+          color: z.string().min(1).max(64).optional(),
           size: z.string().max(32).nullable().optional(),
           physicalTagNumber: z.string().min(1).max(64).optional(),
           tagStatus: z.enum(['ATTACHED', 'MISSING', 'REPLACED']).optional(),
@@ -765,6 +785,8 @@ export function createApiV1Router(): Router {
       const body = parseBody(
         z.object({
           photoType: z.enum(['FRONT', 'BACK', 'LABEL', 'TAG', 'DETAIL', 'OTHER']).default('FRONT'),
+          albumSlotKey: z.string().max(64).nullable().optional(),
+          albumSlotLabel: z.string().max(160).nullable().optional(),
           caption: z.string().max(240).nullable().optional(),
         }),
         req.body
@@ -775,6 +797,8 @@ export function createApiV1Router(): Router {
         actorUserId: req.authUser!.id,
         garmentId,
         photoType: body.photoType,
+        albumSlotKey: body.albumSlotKey,
+        albumSlotLabel: body.albumSlotLabel,
         caption: body.caption,
         originalBuffer: mainFile.buffer,
         thumbnailBuffer: thumbFile?.buffer,
@@ -789,7 +813,7 @@ export function createApiV1Router(): Router {
     requireAuth,
     asyncHandler(async (req, res) => {
       const garmentId = assertUuid(req.params.id, 'garment_id');
-      const result = await listPhotosGallery({ page: 1, perPage: 50, garmentId });
+      const result = await listPhotosGallery({ page: 1, perPage: 100, garmentId });
       res.json({ data: result.items, meta: result.meta });
     })
   );
@@ -808,6 +832,24 @@ export function createApiV1Router(): Router {
         req.query
       );
       const result = await listPhotosGallery(query);
+      res.json({ data: result.items, meta: result.meta });
+    })
+  );
+
+  router.get(
+    '/photos/albums',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const query = parseBody(
+        z.object({
+          page: z.coerce.number().int().min(1).default(1),
+          perPage: z.coerce.number().int().min(1).max(40).default(12),
+          photoType: z.enum(['FRONT', 'BACK', 'LABEL', 'TAG', 'DETAIL', 'OTHER']).optional(),
+          search: z.string().optional(),
+        }),
+        req.query
+      );
+      const result = await listPhotoAlbums(query);
       res.json({ data: result.items, meta: result.meta });
     })
   );

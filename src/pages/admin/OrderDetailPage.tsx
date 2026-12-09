@@ -12,6 +12,7 @@ import { useState } from 'react';
 import { RegisterGarmentModal } from '../../components/garments/RegisterGarmentModal.tsx';
 import type { AppRoute } from '../../components/layout/AppShell.tsx';
 import {
+  AuthorizedImage,
   ConfirmDialog,
   EmptyState,
   ErrorBanner,
@@ -26,7 +27,13 @@ import {
   formatDateTime,
   ORDER_CATEGORY_LABELS,
 } from '../../lib/labels.ts';
-import { isSuperAdminRole, type Department, type OrderCategory, type OrderStatus } from '../../shared/types.ts';
+import {
+  isSuperAdminRole,
+  type AlbumLineItem,
+  type Department,
+  type OrderCategory,
+  type OrderStatus,
+} from '../../shared/types.ts';
 
 interface OrderDetailData {
   id: string;
@@ -43,6 +50,8 @@ interface OrderDetailData {
   garmentCount: number;
   readyCount: number;
   onHoldCount: number;
+  totalPieces?: number;
+  readyPieces?: number;
   isPickupEligible: boolean;
   cancelReason: string | null;
   pickupRecord: {
@@ -58,12 +67,17 @@ interface OrderDetailData {
     garmentCode: string;
     garmentName: string;
     garmentType: string;
+    quantity?: number;
+    albumItems?: AlbumLineItem[];
     brand: string | null;
     color: string;
     physicalTagNumber: string;
     tagStatus: string;
     currentDepartment: Department;
     currentStatus: string;
+    thumbnailUrl?: string | null;
+    previewThumbnails?: string[];
+    photoCount?: number;
   }>;
 }
 
@@ -228,7 +242,7 @@ export function OrderDetailPage({
               className="min-h-[42px] px-4 rounded-xl bg-[#0756B8] hover:bg-[#064596] text-white text-xs font-semibold inline-flex items-center gap-1.5"
             >
               <Plus className="h-4 w-4" />
-              Tambah Barang
+              Tambah Album / Barang
             </button>
             {order.isPickupEligible && (
               <button
@@ -292,15 +306,18 @@ export function OrderDetailPage({
 
         <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
           <div>
-            <p className="text-slate-500">Jumlah Barang</p>
+            <p className="text-slate-500">Total Barang</p>
             <p className="mt-0.5 text-base font-bold font-mono tabular-nums text-[#12345A]">
-              {order.garmentCount} item
+              {order.totalPieces ?? order.garmentCount} pcs
+              <span className="text-xs font-normal text-slate-500 ml-1">
+                ({order.garmentCount} album)
+              </span>
             </p>
           </div>
           <div>
             <p className="text-slate-500">Siap Diambil</p>
             <p className="mt-0.5 text-base font-bold font-mono tabular-nums text-emerald-700">
-              {order.readyCount} / {order.garmentCount}
+              {order.readyPieces ?? order.readyCount} / {order.totalPieces ?? order.garmentCount} pcs
             </p>
           </div>
           <div>
@@ -338,18 +355,18 @@ export function OrderDetailPage({
         )}
       </div>
 
-      {/* Garments List inside Order */}
+      {/* Garments / Albums List inside Order */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-bold text-[#12345A]">
-            Daftar Barang Individual ({order.garments.length})
+            Daftar Album & Barang ({order.garments.length} album · {order.totalPieces ?? order.garmentCount} pcs)
           </h2>
         </div>
 
         {order.garments.length === 0 ? (
           <EmptyState
-            title="Belum ada barang terdaftar pada pesanan ini."
-            description="Daftarkan setiap item pakaian secara terpisah agar memiliki nomor tag fisik dan alur divisi masing-masing."
+            title="Belum ada album barang terdaftar pada pesanan ini."
+            description="Daftarkan 1 album berisi beberapa jenis pakaian dan foto per kolom dengan 1 tag fisik bersama."
             icon={<Shirt className="h-6 w-6" />}
             action={
               !isClosed ? (
@@ -359,44 +376,64 @@ export function OrderDetailPage({
                   className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0756B8] text-white text-sm font-semibold inline-flex items-center gap-2"
                 >
                   <Plus className="h-4 w-4" />
-                  Daftarkan Barang Pertama
+                  Buat Album Barang Pertama
                 </button>
               ) : undefined
             }
           />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            {order.garments.map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                onClick={() => onNavigate(`/barang/${g.id}`)}
-                className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-[#0756B8]/40 p-4 shadow-xs hover:shadow-md transition-all"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="font-mono text-xs font-bold text-[#0756B8]">{g.garmentCode}</p>
-                    <h3 className="mt-0.5 text-base font-bold text-[#12345A] truncate">
-                      {g.garmentName}
-                    </h3>
-                    <p className="mt-1 text-xs text-slate-500">
-                      {g.garmentType} · {g.color}
-                      {g.brand ? ` · ${g.brand}` : ''}
-                    </p>
+            {order.garments.map((g) => {
+              const qty = g.quantity ?? 1;
+              const itemsText =
+                g.albumItems && g.albumItems.length > 0
+                  ? g.albumItems.map((i) => `${i.label} (${i.quantity})`).join(' · ')
+                  : `${g.garmentType} · ${g.color}${g.brand ? ` · ${g.brand}` : ''}`;
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => onNavigate(`/barang/${g.id}`)}
+                  className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-[#0756B8]/40 p-4 shadow-xs hover:shadow-md transition-all"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      {g.thumbnailUrl && (
+                        <div className="h-14 w-14 rounded-xl overflow-hidden bg-slate-100 shrink-0">
+                          <AuthorizedImage src={g.thumbnailUrl} alt={g.garmentName} />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-bold text-[#0756B8]">
+                            {g.garmentCode}
+                          </span>
+                          <span className="text-slate-300">·</span>
+                          <span className="font-mono text-xs font-bold text-[#12345A] tabular-nums">
+                            {qty} pcs
+                          </span>
+                        </div>
+                        <h3 className="mt-0.5 text-base font-bold text-[#12345A] truncate">
+                          {g.garmentName}
+                        </h3>
+                        <p className="mt-1 text-xs text-slate-500 line-clamp-2">{itemsText}</p>
+                      </div>
+                    </div>
+                    <StatusBadge status={g.currentStatus} />
                   </div>
-                  <StatusBadge status={g.currentStatus} />
-                </div>
-                <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-                  <span className="font-mono font-semibold text-[#12345A]">
-                    Tag Fisik: {g.physicalTagNumber}
-                    {g.tagStatus === 'MISSING' ? ' (HILANG)' : ''}
-                  </span>
-                  <span className="text-slate-500">
-                    {DEPARTMENT_LABELS[g.currentDepartment]}
-                  </span>
-                </div>
-              </button>
-            ))}
+                  <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs gap-2">
+                    <span className="font-mono font-semibold text-[#12345A]">
+                      Tag Fisik: {g.physicalTagNumber}
+                      {g.tagStatus === 'MISSING' ? ' (HILANG)' : ''}
+                    </span>
+                    <span className="text-slate-500">
+                      {g.photoCount ? `${g.photoCount} foto · ` : ''}
+                      {DEPARTMENT_LABELS[g.currentDepartment]}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
@@ -413,15 +450,18 @@ export function OrderDetailPage({
         open={pickupOpen}
         onClose={() => setPickupOpen(false)}
         title="Konfirmasi Pengambilan Pesanan"
-        subtitle={`Rekonsiliasi seluruh ${order.garmentCount} barang sebelum penyerahan dan pengarsipan.`}
+        subtitle={`Rekonsiliasi seluruh ${order.garmentCount} album (${order.totalPieces ?? order.garmentCount} pcs) sebelum penyerahan dan pengarsipan.`}
       >
         <div className="space-y-4">
           <div className="rounded-xl bg-[#EAF3FF] border border-[#0756B8]/20 p-3.5 text-xs text-[#12345A]">
-            Semua <span className="font-bold">{order.garmentCount} barang</span> dalam pesanan{' '}
-            <span className="font-mono font-bold">{order.orderCode}</span> telah berstatus{' '}
-            <span className="font-bold">Siap Diambil</span>. Setelah dikonfirmasi, pesanan akan
-            dipindahkan ke <span className="font-bold">Arsip</span> secara permanen tanpa menghapus
-            riwayat atau foto.
+            Semua{' '}
+            <span className="font-bold">
+              {order.garmentCount} album ({order.totalPieces ?? order.garmentCount} pcs)
+            </span>{' '}
+            dalam pesanan <span className="font-mono font-bold">{order.orderCode}</span> telah
+            berstatus <span className="font-bold">Siap Diambil</span>. Setelah dikonfirmasi, pesanan
+            akan dipindahkan ke <span className="font-bold">Arsip</span> secara permanen tanpa
+            menghapus riwayat atau foto.
           </div>
 
           <div>

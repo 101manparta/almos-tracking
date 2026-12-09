@@ -1,5 +1,5 @@
-import { and, asc, count, desc, eq, ilike, inArray, isNull, or } from 'drizzle-orm';
-import { db } from '../../db/index.ts';
+import { and, asc, count, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { db, pool } from '../../db/index.ts';
 import {
   checklistItems,
   checklists,
@@ -16,6 +16,7 @@ import {
   workflowTemplateStages,
 } from '../../db/schema.ts';
 import type {
+  AlbumLineItem,
   GarmentStatus,
   OperationalDepartment,
   PhotoType,
@@ -68,6 +69,64 @@ async function getChecklistTemplatesMap(): Promise<
   };
 }
 
+let albumSchemaReadyPromise: Promise<void> | null = null;
+
+export async function ensureAlbumSchema(): Promise<void> {
+  if (!albumSchemaReadyPromise) {
+    albumSchemaReadyPromise = (async () => {
+      const checkRes = await pool.query<{ table_name: string; column_name: string }>(
+        `SELECT table_name, column_name
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND (
+             (table_name = 'garments' AND column_name IN ('quantity', 'album_items'))
+             OR (table_name = 'garment_photos' AND column_name IN ('album_slot_key', 'album_slot_label'))
+           )`
+      );
+      if (checkRes.rows.length >= 4) {
+        return;
+      }
+
+      await pool.query(`
+        ALTER TABLE "garments" ADD COLUMN IF NOT EXISTS "quantity" integer DEFAULT 1 NOT NULL;
+        ALTER TABLE "garments" ADD COLUMN IF NOT EXISTS "album_items" jsonb DEFAULT '[]'::jsonb NOT NULL;
+        ALTER TABLE "garment_photos" ADD COLUMN IF NOT EXISTS "album_slot_key" text;
+        ALTER TABLE "garment_photos" ADD COLUMN IF NOT EXISTS "album_slot_label" text;
+      `);
+    })().catch((err) => {
+      albumSchemaReadyPromise = null;
+      throw err;
+    });
+  }
+  return albumSchemaReadyPromise;
+}
+
+function normalizeAlbumItems(items?: AlbumLineItem[] | null): AlbumLineItem[] {
+  if (!Array.isArray(items) || !items.length) return [];
+  const usedKeys = new Set<string>();
+  const normalized: AlbumLineItem[] = [];
+  items.forEach((item, index) => {
+    const label = String(item.label ?? '').trim();
+    if (!label) return;
+    const rawKey = String(item.slotKey ?? '').trim() || `col-${index + 1}`;
+    let slotKey = rawKey;
+    let suffix = 2;
+    while (usedKeys.has(slotKey)) {
+      slotKey = `${rawKey}-${suffix++}`;
+    }
+    usedKeys.add(slotKey);
+    const qty = Number(item.quantity);
+    normalized.push({
+      slotKey,
+      label,
+      quantity: Number.isFinite(qty) && qty >= 1 ? Math.min(999, Math.round(qty)) : 1,
+      color: item.color?.trim() || null,
+      notes: item.notes?.trim() || null,
+    });
+  });
+  return normalized;
+}
+
 export async function listWorkflowTemplates() {
   const templates = await db
     .select()
@@ -93,6 +152,8 @@ export async function registerGarment(params: {
   garmentName: string;
   category: string;
   garmentType: string;
+  quantity?: number;
+  albumItems?: AlbumLineItem[];
   brand?: string | null;
   color: string;
   size?: string | null;
@@ -103,6 +164,8 @@ export async function registerGarment(params: {
   specialInstructions?: string | null;
   ipAddress?: string;
 }) {
+  await ensureAlbumSchema();
+
   const orderRows = await db.select().from(orders).where(eq(orders.id, params.orderId)).limit(1);
   if (!orderRows.length) {
     throw new AppError(404, 'ORDER_NOT_FOUND', 'Pesanan tidak ditemukan.');
@@ -136,13 +199,15 @@ export async function registerGarment(params: {
     throw new AppError(400, 'EMPTY_TEMPLATE_STAGES', 'Template layanan belum memiliki tahapan divisi.');
   }
 
-  // Warn / prevent duplicate physical tag among currently active garments
+  // Allow sharing the same physical tag across albums/items within the SAME order,
+  // while still preventing active tag collisions across DIFFERENT orders.
   const activeTagConflict = await db
     .select({ id: garments.id, garmentCode: garments.garmentCode })
     .from(garments)
     .where(
       and(
         eq(garments.physicalTagNumber, params.physicalTagNumber.trim()),
+        ne(garments.orderId, order.id),
         isNull(garments.deletedAt),
         inArray(garments.currentStatus, [
           'REGISTERED',
@@ -163,7 +228,7 @@ export async function registerGarment(params: {
     throw new AppError(
       409,
       'DUPLICATE_ACTIVE_TAG',
-      `Nomor tag fisik "${params.physicalTagNumber.trim()}" sedang digunakan oleh barang aktif (${activeTagConflict[0].garmentCode}).`
+      `Nomor tag fisik "${params.physicalTagNumber.trim()}" sedang digunakan oleh pesanan aktif lain (${activeTagConflict[0].garmentCode}).`
     );
   }
 
@@ -174,6 +239,11 @@ export async function registerGarment(params: {
   const seq = Number(existingCountRows[0].total) + 1;
   const suffix = order.orderCode.replace(/^ALM-/, '');
   const garmentCode = `GRM-${suffix}-${String(seq).padStart(2, '0')}`;
+
+  const normalizedAlbumItems = normalizeAlbumItems(params.albumItems);
+  const resolvedQuantity = normalizedAlbumItems.length
+    ? normalizedAlbumItems.reduce((sum, item) => sum + item.quantity, 0)
+    : Math.max(1, Math.min(9999, Math.round(params.quantity ?? 1)));
 
   const firstStage = templateStages[0];
   const firstDept = firstStage.department as OperationalDepartment;
@@ -195,6 +265,8 @@ export async function registerGarment(params: {
         garmentName: params.garmentName.trim(),
         category: params.category.trim(),
         garmentType: params.garmentType.trim(),
+        quantity: resolvedQuantity,
+        albumItems: normalizedAlbumItems,
         brand: params.brand?.trim() || null,
         color: params.color.trim(),
         size: params.size?.trim() || null,
@@ -262,7 +334,7 @@ export async function registerGarment(params: {
         fromDepartment: 'ADMIN',
         toDepartment: 'ADMIN',
         performedBy: params.actorUserId,
-        notes: `Registrasi barang oleh Admin (Tag fisik: ${inserted.physicalTagNumber})`,
+        notes: `Registrasi album/barang oleh Admin (Tag fisik: ${inserted.physicalTagNumber}, Total: ${resolvedQuantity} pcs)`,
       },
       {
         garmentId: inserted.id,
@@ -293,6 +365,8 @@ export async function registerGarment(params: {
         orderId: order.id,
         physicalTagNumber: inserted.physicalTagNumber,
         templateCode: template.code,
+        quantity: resolvedQuantity,
+        albumSlotCount: normalizedAlbumItems.length,
       },
       ipAddress: params.ipAddress,
     });
@@ -313,6 +387,7 @@ export async function listGarments(params: {
   includeArchived?: boolean;
   actorRole: RoleCode;
 }) {
+  await ensureAlbumSchema();
   const offset = (params.page - 1) * params.perPage;
   const filters = [isNull(garments.deletedAt)];
 
@@ -354,6 +429,7 @@ export async function listGarments(params: {
         ilike(garments.brand, q),
         ilike(garments.color, q),
         ilike(garments.distinctiveFeatures, q),
+        sql`${garments.albumItems}::text ILIKE ${q}`,
         ilike(orders.customerName, q),
         ilike(orders.orderCode, q)
       )!
@@ -384,9 +460,12 @@ export async function listGarments(params: {
     .limit(params.perPage)
     .offset(offset);
 
-  // Fetch first active photo thumbnail per garment in one batched query
+  // Fetch active photo thumbnails & counts per garment in one batched query
   const garmentIds = rows.map((r) => r.garment.id);
   const thumbMap = new Map<string, string>();
+  const previewMap = new Map<string, string[]>();
+  const photoCountMap = new Map<string, number>();
+
   if (garmentIds.length) {
     const photoRows = await db
       .select({
@@ -396,11 +475,18 @@ export async function listGarments(params: {
       })
       .from(garmentPhotos)
       .where(and(inArray(garmentPhotos.garmentId, garmentIds), isNull(garmentPhotos.deletedAt)))
-      .orderBy(garmentPhotos.createdAt);
+      .orderBy(asc(garmentPhotos.createdAt));
 
     for (const p of photoRows) {
+      const thumbUrl = `/api/v1/photos/${p.id}/file?variant=thumb`;
+      photoCountMap.set(p.garmentId, (photoCountMap.get(p.garmentId) ?? 0) + 1);
       if (!thumbMap.has(p.garmentId) || p.photoType === 'FRONT') {
-        thumbMap.set(p.garmentId, `/api/v1/photos/${p.id}/file?variant=thumb`);
+        thumbMap.set(p.garmentId, thumbUrl);
+      }
+      const list = previewMap.get(p.garmentId) ?? [];
+      if (list.length < 4) {
+        list.push(thumbUrl);
+        previewMap.set(p.garmentId, list);
       }
     }
   }
@@ -413,6 +499,8 @@ export async function listGarments(params: {
       orderCategory: r.orderCategory,
       templateName: r.templateName,
       thumbnailUrl: thumbMap.get(r.garment.id) ?? null,
+      previewThumbnails: previewMap.get(r.garment.id) ?? [],
+      photoCount: photoCountMap.get(r.garment.id) ?? 0,
     })),
     meta: {
       page: params.page,
@@ -424,6 +512,7 @@ export async function listGarments(params: {
 }
 
 export async function getGarmentById(garmentId: string) {
+  await ensureAlbumSchema();
   const rows = await db
     .select({
       garment: garments,
@@ -456,7 +545,7 @@ export async function getGarmentById(garmentId: string) {
       .from(garmentPhotos)
       .innerJoin(users, eq(garmentPhotos.uploadedBy, users.id))
       .where(and(eq(garmentPhotos.garmentId, garmentId), isNull(garmentPhotos.deletedAt)))
-      .orderBy(desc(garmentPhotos.createdAt)),
+      .orderBy(asc(garmentPhotos.createdAt)),
     db
       .select({
         history: workflowHistory,
@@ -542,6 +631,8 @@ export async function updateGarmentDetails(params: {
   garmentName?: string;
   category?: string;
   garmentType?: string;
+  quantity?: number;
+  albumItems?: AlbumLineItem[];
   brand?: string | null;
   color?: string;
   size?: string | null;
@@ -553,6 +644,7 @@ export async function updateGarmentDetails(params: {
   specialInstructions?: string | null;
   ipAddress?: string;
 }) {
+  await ensureAlbumSchema();
   const existing = await db
     .select()
     .from(garments)
@@ -567,6 +659,48 @@ export async function updateGarmentDetails(params: {
     throw new AppError(409, 'GARMENT_ARCHIVED', 'Barang yang sudah diambil tidak dapat diubah.');
   }
 
+  if (params.physicalTagNumber && params.physicalTagNumber.trim() !== existing[0].physicalTagNumber) {
+    const activeTagConflict = await db
+      .select({ id: garments.id, garmentCode: garments.garmentCode })
+      .from(garments)
+      .where(
+        and(
+          eq(garments.physicalTagNumber, params.physicalTagNumber.trim()),
+          ne(garments.orderId, existing[0].orderId),
+          isNull(garments.deletedAt),
+          inArray(garments.currentStatus, [
+            'REGISTERED',
+            'WAITING_SPOTTING',
+            'SPOTTING_IN_PROGRESS',
+            'WAITING_IRONING',
+            'IRONING_IN_PROGRESS',
+            'WAITING_PACKING',
+            'PACKING_IN_PROGRESS',
+            'READY_FOR_PICKUP',
+            'ON_HOLD',
+          ])
+        )
+      )
+      .limit(1);
+
+    if (activeTagConflict.length) {
+      throw new AppError(
+        409,
+        'DUPLICATE_ACTIVE_TAG',
+        `Nomor tag fisik "${params.physicalTagNumber.trim()}" sedang digunakan oleh pesanan aktif lain (${activeTagConflict[0].garmentCode}).`
+      );
+    }
+  }
+
+  const normalizedAlbumItems =
+    params.albumItems !== undefined ? normalizeAlbumItems(params.albumItems) : undefined;
+  const resolvedQuantity =
+    normalizedAlbumItems !== undefined && normalizedAlbumItems.length > 0
+      ? normalizedAlbumItems.reduce((sum, item) => sum + item.quantity, 0)
+      : params.quantity !== undefined
+      ? Math.max(1, Math.min(9999, Math.round(params.quantity)))
+      : undefined;
+
   const updated = await db.transaction(async (tx) => {
     const [row] = await tx
       .update(garments)
@@ -574,6 +708,8 @@ export async function updateGarmentDetails(params: {
         ...(params.garmentName !== undefined ? { garmentName: params.garmentName.trim() } : {}),
         ...(params.category !== undefined ? { category: params.category.trim() } : {}),
         ...(params.garmentType !== undefined ? { garmentType: params.garmentType.trim() } : {}),
+        ...(resolvedQuantity !== undefined ? { quantity: resolvedQuantity } : {}),
+        ...(normalizedAlbumItems !== undefined ? { albumItems: normalizedAlbumItems } : {}),
         ...(params.brand !== undefined ? { brand: params.brand?.trim() || null } : {}),
         ...(params.color !== undefined ? { color: params.color.trim() } : {}),
         ...(params.size !== undefined ? { size: params.size?.trim() || null } : {}),
@@ -619,6 +755,7 @@ export async function updateGarmentDetails(params: {
         previousTag: existing[0].physicalTagNumber,
         newTag: row.physicalTagNumber,
         tagStatus: row.tagStatus,
+        quantity: row.quantity,
       },
       ipAddress: params.ipAddress,
     });
@@ -633,11 +770,14 @@ export async function addGarmentPhoto(params: {
   actorUserId: string;
   garmentId: string;
   photoType: PhotoType;
+  albumSlotKey?: string | null;
+  albumSlotLabel?: string | null;
   caption?: string | null;
   originalBuffer: Buffer;
   thumbnailBuffer?: Buffer;
   ipAddress?: string;
 }) {
+  await ensureAlbumSchema();
   const existing = await db
     .select({ id: garments.id, currentStatus: garments.currentStatus })
     .from(garments)
@@ -690,6 +830,8 @@ export async function addGarmentPhoto(params: {
           thumbnailPath: stored.thumbnailPath,
           mimeType: detectedMime,
           fileSizeBytes: params.originalBuffer.length,
+          albumSlotKey: params.albumSlotKey?.trim() || null,
+          albumSlotLabel: params.albumSlotLabel?.trim() || null,
           caption: params.caption?.trim() || null,
           uploadedBy: params.actorUserId,
         })
@@ -700,7 +842,12 @@ export async function addGarmentPhoto(params: {
         action: 'GARMENT_PHOTO_UPLOADED',
         entityType: 'GARMENT_PHOTO',
         entityId: row.id,
-        metadata: { garmentId: params.garmentId, photoType: params.photoType, bytes: row.fileSizeBytes },
+        metadata: {
+          garmentId: params.garmentId,
+          photoType: params.photoType,
+          albumSlotKey: row.albumSlotKey,
+          bytes: row.fileSizeBytes,
+        },
         ipAddress: params.ipAddress,
       });
 
@@ -725,6 +872,7 @@ export async function listPhotosGallery(params: {
   search?: string;
   garmentId?: string;
 }) {
+  await ensureAlbumSchema();
   const offset = (params.page - 1) * params.perPage;
   const filters = [isNull(garmentPhotos.deletedAt), isNull(garments.deletedAt)];
 
@@ -742,6 +890,8 @@ export async function listPhotosGallery(params: {
         ilike(garments.physicalTagNumber, q),
         ilike(garments.garmentName, q),
         ilike(garments.brand, q),
+        ilike(garmentPhotos.albumSlotLabel, q),
+        sql`${garments.albumItems}::text ILIKE ${q}`,
         ilike(orders.customerName, q),
         ilike(orders.orderCode, q)
       )!
@@ -761,6 +911,7 @@ export async function listPhotosGallery(params: {
       photo: garmentPhotos,
       garmentCode: garments.garmentCode,
       garmentName: garments.garmentName,
+      quantity: garments.quantity,
       physicalTagNumber: garments.physicalTagNumber,
       color: garments.color,
       brand: garments.brand,
@@ -783,6 +934,7 @@ export async function listPhotosGallery(params: {
       ...r.photo,
       garmentCode: r.garmentCode,
       garmentName: r.garmentName,
+      quantity: r.quantity,
       physicalTagNumber: r.physicalTagNumber,
       color: r.color,
       brand: r.brand,
@@ -792,6 +944,127 @@ export async function listPhotosGallery(params: {
       uploadedByName: r.uploadedByName,
       thumbnailUrl: `/api/v1/photos/${r.photo.id}/file?variant=thumb`,
       originalUrl: `/api/v1/photos/${r.photo.id}/file?variant=original`,
+    })),
+    meta: {
+      page: params.page,
+      perPage: params.perPage,
+      total: Number(total),
+      totalPages: Math.max(1, Math.ceil(Number(total) / params.perPage)),
+    },
+  };
+}
+
+export async function listPhotoAlbums(params: {
+  page: number;
+  perPage: number;
+  photoType?: PhotoType;
+  search?: string;
+}) {
+  await ensureAlbumSchema();
+  const offset = (params.page - 1) * params.perPage;
+  const filters = [isNull(garments.deletedAt)];
+
+  const photoExistsFilter = params.photoType
+    ? sql`EXISTS (
+        SELECT 1 FROM ${garmentPhotos} gp
+        WHERE gp.garment_id = ${garments.id}
+          AND gp.deleted_at IS NULL
+          AND gp.photo_type = ${params.photoType}
+      )`
+    : sql`EXISTS (
+        SELECT 1 FROM ${garmentPhotos} gp
+        WHERE gp.garment_id = ${garments.id}
+          AND gp.deleted_at IS NULL
+      )`;
+  filters.push(photoExistsFilter);
+
+  if (params.search && params.search.trim()) {
+    const q = `%${params.search.trim()}%`;
+    filters.push(
+      or(
+        ilike(garments.garmentCode, q),
+        ilike(garments.physicalTagNumber, q),
+        ilike(garments.garmentName, q),
+        ilike(garments.garmentType, q),
+        ilike(garments.brand, q),
+        sql`${garments.albumItems}::text ILIKE ${q}`,
+        ilike(orders.customerName, q),
+        ilike(orders.orderCode, q)
+      )!
+    );
+  }
+
+  const whereClause = and(...filters);
+
+  const [{ total }] = await db
+    .select({ total: count() })
+    .from(garments)
+    .innerJoin(orders, eq(garments.orderId, orders.id))
+    .where(whereClause);
+
+  const albumRows = await db
+    .select({
+      garment: garments,
+      orderCode: orders.orderCode,
+      customerName: orders.customerName,
+      orderCategory: orders.orderCategory,
+    })
+    .from(garments)
+    .innerJoin(orders, eq(garments.orderId, orders.id))
+    .where(whereClause)
+    .orderBy(desc(garments.updatedAt), desc(garments.createdAt))
+    .limit(params.perPage)
+    .offset(offset);
+
+  const garmentIds = albumRows.map((r) => r.garment.id);
+  const photoFilters = [inArray(garmentPhotos.garmentId, garmentIds), isNull(garmentPhotos.deletedAt)];
+  if (params.photoType) {
+    photoFilters.push(eq(garmentPhotos.photoType, params.photoType));
+  }
+
+  const photosRows = garmentIds.length
+    ? await db
+        .select({
+          photo: garmentPhotos,
+          uploadedByName: users.fullName,
+        })
+        .from(garmentPhotos)
+        .innerJoin(users, eq(garmentPhotos.uploadedBy, users.id))
+        .where(and(...photoFilters))
+        .orderBy(asc(garmentPhotos.createdAt))
+    : [];
+
+  const photosByGarment = new Map<string, Array<Record<string, unknown>>>();
+  for (const row of photosRows) {
+    const list = photosByGarment.get(row.photo.garmentId) ?? [];
+    list.push({
+      ...row.photo,
+      uploadedByName: row.uploadedByName,
+      thumbnailUrl: `/api/v1/photos/${row.photo.id}/file?variant=thumb`,
+      originalUrl: `/api/v1/photos/${row.photo.id}/file?variant=original`,
+    });
+    photosByGarment.set(row.photo.garmentId, list);
+  }
+
+  return {
+    items: albumRows.map((r) => ({
+      id: r.garment.id,
+      garmentCode: r.garment.garmentCode,
+      garmentName: r.garment.garmentName,
+      category: r.garment.category,
+      garmentType: r.garment.garmentType,
+      quantity: r.garment.quantity,
+      albumItems: r.garment.albumItems,
+      physicalTagNumber: r.garment.physicalTagNumber,
+      color: r.garment.color,
+      currentStatus: r.garment.currentStatus,
+      currentDepartment: r.garment.currentDepartment,
+      orderId: r.garment.orderId,
+      orderCode: r.orderCode,
+      customerName: r.customerName,
+      orderCategory: r.orderCategory,
+      createdAt: r.garment.createdAt,
+      photos: photosByGarment.get(r.garment.id) ?? [],
     })),
     meta: {
       page: params.page,

@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS "garment_photos" (
 	"thumbnail_path" text NOT NULL,
 	"mime_type" text NOT NULL,
 	"file_size_bytes" integer NOT NULL,
+	"album_slot_key" text,
+	"album_slot_label" text,
 	"caption" text,
 	"uploaded_by" uuid NOT NULL,
 	"deleted_at" timestamp with time zone,
@@ -78,6 +80,8 @@ CREATE TABLE IF NOT EXISTS "garments" (
 	"garment_name" text NOT NULL,
 	"category" text NOT NULL,
 	"garment_type" text NOT NULL,
+	"quantity" integer DEFAULT 1 NOT NULL,
+	"album_items" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"brand" text,
 	"color" text NOT NULL,
 	"size" text,
@@ -458,6 +462,11 @@ CREATE INDEX IF NOT EXISTS "idx_workflow_history_garment" ON "workflow_history" 
 CREATE UNIQUE INDEX IF NOT EXISTS "uq_template_stage_order" ON "workflow_template_stages" USING btree ("template_id","stage_order");
 
 CREATE UNIQUE INDEX IF NOT EXISTS "uq_template_department" ON "workflow_template_stages" USING btree ("template_id","department");
+
+ALTER TABLE "garments" ADD COLUMN IF NOT EXISTS "quantity" integer DEFAULT 1 NOT NULL;
+ALTER TABLE "garments" ADD COLUMN IF NOT EXISTS "album_items" jsonb DEFAULT '[]'::jsonb NOT NULL;
+ALTER TABLE "garment_photos" ADD COLUMN IF NOT EXISTS "album_slot_key" text;
+ALTER TABLE "garment_photos" ADD COLUMN IF NOT EXISTS "album_slot_label" text;
 
 -- ============================================================================
 -- Seed Data Referensi Sistem ALMOS Laundry Detailing (Idempoten)

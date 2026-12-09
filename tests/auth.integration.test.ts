@@ -816,5 +816,180 @@ describe.skipIf(!hasSqlEnv)('Controlled Login, SUPERADMIN vs ADMIN RBAC, Session
     expect(handoverRes.status).toBe(200);
     expect(handoverRes.body.data.currentDepartment).toBe('IRONING');
     expect(handoverRes.body.data.currentStatus).toBe('WAITING_IRONING');
-  });
+  }, 20_000);
+
+  it('supports multi-item album registration, shared physical tags within the same order, and column-grouped photo albums', async () => {
+    const adminToken = sharedAdminToken;
+
+    // 1. Create Villa order (e.g., Villa De Alas)
+    const villaOrderRes = await apiCall(
+      '/api/v1/orders',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          customerName: `__Villa De Alas ${runSuffix}`,
+          customerPhone: '081277778888',
+          orderCategory: 'VILLA',
+        }),
+      },
+      adminToken
+    );
+    expect(villaOrderRes.status).toBe(201);
+    const villaOrderId = villaOrderRes.body.data.id as string;
+    createdOrderIds.push(villaOrderId);
+
+    const sharedTag = `VILLA-LAS-${runSuffix.slice(-4).toUpperCase()}`;
+
+    // 2. Register 1 multi-column album totaling 20 pcs (Baju: 3, Kemeja: 5, Handuk: 12)
+    const albumRes = await apiCall(
+      '/api/v1/garments',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          orderId: villaOrderId,
+          templateCode: 'FULL_DETAILING',
+          garmentName: 'Album Linen & Pakaian Villa De Alas',
+          category: 'Campuran / Album',
+          garmentType: 'Baju (3), Kemeja (5), Handuk (12)',
+          albumItems: [
+            { slotKey: 'col-1', label: 'Baju', quantity: 3, color: 'Putih' },
+            { slotKey: 'col-2', label: 'Kemeja', quantity: 5, color: 'Biru' },
+            { slotKey: 'col-3', label: 'Handuk', quantity: 12, color: 'Putih' },
+          ],
+          color: 'Putih / Variasi',
+          physicalTagNumber: sharedTag,
+          initialCondition: 'Batch kotor masuk per album',
+        }),
+      },
+      adminToken
+    );
+    expect(albumRes.status).toBe(201);
+    const albumId = albumRes.body.data.id as string;
+    createdGarmentIds.push(albumId);
+    expect(albumRes.body.data.quantity).toBe(20);
+    expect(albumRes.body.data.albumItems).toHaveLength(3);
+    expect(albumRes.body.data.physicalTagNumber).toBe(sharedTag);
+
+    // 3. Register a second album inside the SAME order using the SAME shared physical tag -> succeeds (201)
+    const sameOrderSecondAlbumRes = await apiCall(
+      '/api/v1/garments',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          orderId: villaOrderId,
+          templateCode: 'FULL_DETAILING',
+          garmentName: 'Album Tambahan Villa De Alas',
+          category: 'Linen',
+          garmentType: 'Sprei (4)',
+          albumItems: [{ slotKey: 'col-1', label: 'Sprei', quantity: 4 }],
+          color: 'Putih',
+          physicalTagNumber: sharedTag,
+          initialCondition: 'Batch tambahan tag sama',
+        }),
+      },
+      adminToken
+    );
+    expect(sameOrderSecondAlbumRes.status).toBe(201);
+    const album2Id = sameOrderSecondAlbumRes.body.data.id as string;
+    createdGarmentIds.push(album2Id);
+    expect(sameOrderSecondAlbumRes.body.data.quantity).toBe(4);
+
+    // 4. Another DIFFERENT active order attempting the same physical tag is rejected with 409 DUPLICATE_ACTIVE_TAG
+    const otherOrderRes = await apiCall(
+      '/api/v1/orders',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          customerName: `__Villa Lain ${runSuffix}`,
+          customerPhone: '081299990000',
+          orderCategory: 'VILLA',
+        }),
+      },
+      adminToken
+    );
+    expect(otherOrderRes.status).toBe(201);
+    const otherOrderId = otherOrderRes.body.data.id as string;
+    createdOrderIds.push(otherOrderId);
+
+    const crossOrderConflictRes = await apiCall(
+      '/api/v1/garments',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          orderId: otherOrderId,
+          templateCode: 'FULL_DETAILING',
+          garmentName: 'Konflik Tag',
+          category: 'Baju',
+          garmentType: 'Baju',
+          color: 'Hitam',
+          physicalTagNumber: sharedTag,
+          initialCondition: 'Seharusnya ditolak',
+        }),
+      },
+      adminToken
+    );
+    expect(crossOrderConflictRes.status).toBe(409);
+    expect(crossOrderConflictRes.body.error.code).toBe('DUPLICATE_ACTIVE_TAG');
+
+    // 5. Upload column-grouped photos and query /api/v1/photos/albums?search=...
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+    const uploadCol1Form = new FormData();
+    uploadCol1Form.append('photoType', 'FRONT');
+    uploadCol1Form.append('albumSlotKey', 'col-1');
+    uploadCol1Form.append('albumSlotLabel', 'Kolom 1 · Baju (3 pcs)');
+    uploadCol1Form.append(
+      'file',
+      new Blob([Buffer.from(pngBase64, 'base64')], { type: 'image/png' }),
+      'baju-kolom1.png'
+    );
+    const col1PhotoRes = await fetch(`${baseUrl}/api/v1/garments/${albumId}/photos`, {
+      method: 'POST',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: uploadCol1Form,
+    });
+    expect(col1PhotoRes.status).toBe(201);
+    const col1PhotoJson = await col1PhotoRes.json();
+    expect(col1PhotoJson.data.albumSlotKey).toBe('col-1');
+    expect(col1PhotoJson.data.albumSlotLabel).toBe('Kolom 1 · Baju (3 pcs)');
+
+    const uploadCol2Form = new FormData();
+    uploadCol2Form.append('photoType', 'DETAIL');
+    uploadCol2Form.append('albumSlotKey', 'col-2');
+    uploadCol2Form.append('albumSlotLabel', 'Kolom 2 · Kemeja (5 pcs)');
+    uploadCol2Form.append(
+      'file',
+      new Blob([Buffer.from(pngBase64, 'base64')], { type: 'image/png' }),
+      'kemeja-kolom2.png'
+    );
+    const col2PhotoRes = await fetch(`${baseUrl}/api/v1/garments/${albumId}/photos`, {
+      method: 'POST',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: uploadCol2Form,
+    });
+    expect(col2PhotoRes.status).toBe(201);
+
+    const albumsSearchRes = await apiCall(
+      `/api/v1/photos/albums?search=${encodeURIComponent(sharedTag)}`,
+      {},
+      adminToken
+    );
+    expect(albumsSearchRes.status).toBe(200);
+    expect(albumsSearchRes.body.data).toHaveLength(1);
+    const returnedAlbum = albumsSearchRes.body.data[0];
+    expect(returnedAlbum.id).toBe(albumId);
+    expect(returnedAlbum.quantity).toBe(20);
+    expect(returnedAlbum.photos).toHaveLength(2);
+    expect(returnedAlbum.photos.map((p: { albumSlotKey: string }) => p.albumSlotKey)).toEqual([
+      'col-1',
+      'col-2',
+    ]);
+  }, 20_000);
 });

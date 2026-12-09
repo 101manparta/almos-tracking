@@ -48,6 +48,8 @@ interface OrderItem {
   garmentCount: number;
   readyCount: number;
   onHoldCount: number;
+  totalPieces?: number;
+  readyPieces?: number;
   isPickupEligible: boolean;
 }
 
@@ -233,8 +235,12 @@ export function OrdersPage({ onNavigate }: { onNavigate: (p: AppRoute) => void }
                       {ORDER_CATEGORY_LABELS[o.orderCategory]}
                     </td>
                     <td className="py-3.5 px-4 text-right font-mono tabular-nums">
-                      <span className="font-bold text-[#12345A]">{o.readyCount}</span>
-                      <span className="text-slate-400">/{o.garmentCount}</span>
+                      <span className="font-bold text-[#12345A]">
+                        {o.readyPieces ?? o.readyCount}
+                      </span>
+                      <span className="text-slate-400">
+                        /{o.totalPieces ?? o.garmentCount} pcs
+                      </span>
                     </td>
                     <td className="py-3.5 px-4 text-xs text-slate-600 tabular-nums whitespace-nowrap">
                       {formatDateOnly(o.expectedCompletionAt)}

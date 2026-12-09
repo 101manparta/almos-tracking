@@ -11,6 +11,7 @@ import {
 } from '../../db/schema.ts';
 import type { OperationalDepartment } from '../../shared/types.ts';
 import { writeAuditLog } from './audit.service.ts';
+import { ensureAlbumSchema } from './garment.service.ts';
 
 const ACTIVE_GARMENT_STATUSES = [
   'REGISTERED',
@@ -25,6 +26,7 @@ const ACTIVE_GARMENT_STATUSES = [
 ];
 
 export async function getAdminOverview() {
+  await ensureAlbumSchema();
   const now = new Date();
 
   const [garmentStatsRows, orderStatsRows, delayedRows, onHoldRows, recentActivitiesRows, openIssuesRows] =
@@ -32,6 +34,7 @@ export async function getAdminOverview() {
       db
         .select({
           totalActive: sql<number>`count(*) filter (where ${garments.currentStatus} != 'PICKED_UP')::int`,
+          totalActivePieces: sql<number>`coalesce(sum(${garments.quantity}) filter (where ${garments.currentStatus} != 'PICKED_UP'), 0)::int`,
           waiting: sql<number>`count(*) filter (where ${garments.currentStatus} in ('REGISTERED','WAITING_SPOTTING','WAITING_IRONING','WAITING_PACKING'))::int`,
           inProgress: sql<number>`count(*) filter (where ${garments.currentStatus} in ('SPOTTING_IN_PROGRESS','IRONING_IN_PROGRESS','PACKING_IN_PROGRESS'))::int`,
           readyForPickup: sql<number>`count(*) filter (where ${garments.currentStatus} = 'READY_FOR_PICKUP')::int`,
@@ -116,6 +119,7 @@ export async function getAdminOverview() {
 
   const gStats = garmentStatsRows[0] ?? {
     totalActive: 0,
+    totalActivePieces: 0,
     waiting: 0,
     inProgress: 0,
     readyForPickup: 0,
@@ -133,6 +137,7 @@ export async function getAdminOverview() {
   return {
     counts: {
       totalActiveGarments: Number(gStats.totalActive),
+      totalActivePieces: Number(gStats.totalActivePieces),
       waitingGarments: Number(gStats.waiting),
       inProgressGarments: Number(gStats.inProgress),
       readyForPickupGarments: Number(gStats.readyForPickup),
@@ -267,6 +272,7 @@ export async function getCompletedReport() {
 }
 
 export async function globalSearch(query: string) {
+  await ensureAlbumSchema();
   const clean = query.trim();
   if (!clean) return { garments: [], orders: [] };
   const q = `%${clean}%`;
@@ -278,6 +284,8 @@ export async function globalSearch(query: string) {
         garmentCode: garments.garmentCode,
         garmentName: garments.garmentName,
         garmentType: garments.garmentType,
+        quantity: garments.quantity,
+        albumItems: garments.albumItems,
         brand: garments.brand,
         color: garments.color,
         physicalTagNumber: garments.physicalTagNumber,
@@ -301,6 +309,7 @@ export async function globalSearch(query: string) {
             ilike(garments.brand, q),
             ilike(garments.color, q),
             ilike(garments.distinctiveFeatures, q),
+            sql`${garments.albumItems}::text ILIKE ${q}`,
             ilike(orders.orderCode, q),
             ilike(orders.customerName, q)
           )

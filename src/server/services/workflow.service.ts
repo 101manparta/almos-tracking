@@ -23,6 +23,7 @@ import {
 } from '../../shared/types.ts';
 import { AppError } from '../errors/app-error.ts';
 import { writeAuditLog } from './audit.service.ts';
+import { ensureAlbumSchema } from './garment.service.ts';
 import {
   assertDepartmentRole,
   canCompleteStage,
@@ -37,6 +38,7 @@ export async function getStaffDepartmentQueue(params: {
   department: OperationalDepartment;
   statusFilter?: 'WAITING' | 'IN_PROGRESS' | 'ON_HOLD' | 'ALL';
 }) {
+  await ensureAlbumSchema();
   const waitingStatus = `WAITING_${params.department}`;
   const inProgressStatus = `${params.department}_IN_PROGRESS`;
 
@@ -69,6 +71,7 @@ export async function getStaffDepartmentQueue(params: {
 
   const garmentIds = rows.map((r) => r.garment.id);
   const thumbMap = new Map<string, string>();
+  const photoCountMap = new Map<string, number>();
   if (garmentIds.length) {
     const photos = await db
       .select({
@@ -77,8 +80,10 @@ export async function getStaffDepartmentQueue(params: {
         photoType: garmentPhotos.photoType,
       })
       .from(garmentPhotos)
-      .where(and(inArray(garmentPhotos.garmentId, garmentIds), isNull(garmentPhotos.deletedAt)));
+      .where(and(inArray(garmentPhotos.garmentId, garmentIds), isNull(garmentPhotos.deletedAt)))
+      .orderBy(asc(garmentPhotos.createdAt));
     for (const p of photos) {
+      photoCountMap.set(p.garmentId, (photoCountMap.get(p.garmentId) ?? 0) + 1);
       if (!thumbMap.has(p.garmentId) || p.photoType === 'FRONT') {
         thumbMap.set(p.garmentId, `/api/v1/photos/${p.id}/file?variant=thumb`);
       }
@@ -91,6 +96,7 @@ export async function getStaffDepartmentQueue(params: {
     customerName: r.customerName,
     orderCategory: r.orderCategory,
     thumbnailUrl: thumbMap.get(r.garment.id) ?? null,
+    photoCount: photoCountMap.get(r.garment.id) ?? 0,
   }));
 }
 

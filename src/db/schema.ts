@@ -10,6 +10,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import type { AlbumLineItem } from '../shared/types.js';
 
 export const roles = pgTable('roles', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -125,6 +126,8 @@ export const garments = pgTable(
     garmentName: text('garment_name').notNull(),
     category: text('category').notNull(),
     garmentType: text('garment_type').notNull(),
+    quantity: integer('quantity').default(1).notNull(),
+    albumItems: jsonb('album_items').$type<AlbumLineItem[]>().default([]).notNull(),
     brand: text('brand'),
     color: text('color').notNull(),
     size: text('size'),
@@ -192,6 +195,8 @@ export const garmentPhotos = pgTable(
     thumbnailPath: text('thumbnail_path').notNull(),
     mimeType: text('mime_type').notNull(),
     fileSizeBytes: integer('file_size_bytes').notNull(),
+    albumSlotKey: text('album_slot_key'),
+    albumSlotLabel: text('album_slot_label'),
     caption: text('caption'),
     uploadedBy: uuid('uploaded_by')
       .references(() => users.id)

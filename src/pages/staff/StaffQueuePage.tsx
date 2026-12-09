@@ -12,6 +12,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { apiFetch } from '../../lib/api.ts';
 import { formatDateTime, ROLE_LABELS } from '../../lib/labels.ts';
+import type { AlbumLineItem } from '../../shared/types.ts';
 
 type QueueFilter = 'ALL' | 'WAITING' | 'IN_PROGRESS' | 'ON_HOLD';
 
@@ -20,6 +21,8 @@ interface QueueGarment {
   garmentCode: string;
   garmentName: string;
   garmentType: string;
+  quantity?: number;
+  albumItems?: AlbumLineItem[];
   color: string;
   brand: string | null;
   physicalTagNumber: string;
@@ -31,6 +34,7 @@ interface QueueGarment {
   orderCode: string;
   customerName: string;
   thumbnailUrl: string | null;
+  photoCount?: number;
 }
 
 const FILTER_OPTIONS: Array<{ value: QueueFilter; label: string }> = [
@@ -64,6 +68,7 @@ export function StaffQueuePage({ onNavigate }: { onNavigate: (p: AppRoute) => vo
         item.garmentName.toLowerCase().includes(q) ||
         item.customerName.toLowerCase().includes(q) ||
         item.orderCode.toLowerCase().includes(q) ||
+        (item.albumItems && item.albumItems.some((a) => a.label.toLowerCase().includes(q))) ||
         (item.brand && item.brand.toLowerCase().includes(q))
     );
   }, [data, search]);
@@ -149,6 +154,9 @@ export function StaffQueuePage({ onNavigate }: { onNavigate: (p: AppRoute) => vo
                         <Tag className="h-3 w-3" />
                         {item.physicalTagNumber}
                       </span>
+                      <span className="font-mono text-xs font-bold text-[#12345A] tabular-nums">
+                        {item.quantity ?? 1} pcs
+                      </span>
                       {item.tagStatus === 'MISSING' && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-50 text-red-700 border border-red-200 text-[11px] font-semibold">
                           <AlertTriangle className="h-3 w-3" />
@@ -164,8 +172,10 @@ export function StaffQueuePage({ onNavigate }: { onNavigate: (p: AppRoute) => vo
                       {item.garmentName}
                     </p>
                     <p className="text-xs text-slate-500 truncate">
-                      {item.customerName} · {item.orderCode} · {item.color}
-                      {item.brand ? ` · ${item.brand}` : ''}
+                      {item.customerName} · {item.orderCode}
+                      {item.albumItems && item.albumItems.length > 0
+                        ? ` · ${item.albumItems.map((i) => `${i.label} (${i.quantity})`).join(' · ')}`
+                        : ` · ${item.color}${item.brand ? ` · ${item.brand}` : ''}`}
                     </p>
                   </div>
 
